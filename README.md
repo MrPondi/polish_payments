@@ -1,6 +1,32 @@
 ### Polish Payments
 
-Charge Sales Orders with Polish payment processors and record Payment Entries
+Finds out which Sales Orders have been paid, by asking the Polish payment processors and reading the bank statement, and records their Payment Entries in ERPNext.
+
+The Sales Orders are those of WooCommerce orders, which [woocommerce_conduit](https://github.com/MrPondi/woocommerce_conduit) brings into ERPNext. The shop's own plugins and staff charge the customers; this app only finds out what was paid, and books it.
+
+> **Status:** planned, not built yet. [ROADMAP.md](ROADMAP.md) is the implementation plan.
+
+### What it does
+
+Each payment method of the shop is mapped to how its payments are confirmed:
+
+| Payment method | The customer gets | Confirmed by | Booked as |
+| --- | --- | --- | --- |
+| **Bank transfer**, cash on delivery | A **Proforma Invoice** by email, with the PKO account number; the customer writes its number in the transfer's title | The transfer on the PKO statement, uploaded as an **MT940** file | A Payment Entry from the customer into PKO, reconciled with the statement's Bank Transaction |
+| **Przelewy24** | – | Przelewy24's API: the payment is done | A Payment Entry from the customer into a Przelewy24 clearing account |
+| **Credit Agricole Raty 0%** | – (the customer fills in the bank's form at checkout, through the shop's Credit Agricole integration) | Credit Agricole's API: the loan agreement is signed and approved | A Payment Entry from the customer, for the financed amount, into a Credit Agricole clearing account |
+
+The processors are checked every hour, and from the Sales Order's **Check Payment** button. Their word is trusted: nothing waits for their money to reach the bank. Moving it from the clearing accounts to PKO, and the commissions they keep, come later.
+
+From a bank statement, only **proforma transfers** are read: deposits whose title has a proforma's number, typed however the customer typed it. Everything else on the statement is left to people.
+
+A Payment Entry is an advance against the Sales Order, dated when the money moved, with its transaction's id as the Reference No. Before booking, the app looks for a Payment Entry with that id, and books nothing if there is one. So a payment booked by hand with Przelewy24's or Credit Agricole's id is passed over. PKO shows its transaction ids only in the MT940 file, so a transfer you book by hand, say to close a month before the statement comes, is recognised by its proforma's Sales Order: a Payment Entry on the PKO account for the same amount, which the import reconciles with the statement instead of booking the transfer again. Running an import again, or importing an overlapping statement, books only what is missing. A Sales Order already paid, by a person or by a WooCommerce Order Import, is never booked again either. A payment that doesn't add up (another amount, a returned transaction, an order without its processor's reference) isn't booked: it waits for a person.
+
+The proforma is ERPNext 16's own Proforma Invoice, printed with this app's Polish print format. It asks for payment; it is not a VAT invoice.
+
+#### Financing
+
+For the shop, a loan for the customer is a payment in full: the lender pays the whole price, and the customer owes the lender, not the shop. So it is booked like any other payment of the customer, against the same Sales Order, once Credit Agricole says the agreement is signed and approved. The customer applies at checkout, through the shop's own Credit Agricole integration, which gives the bank the WooCommerce order id; the app asks the bank by that id, so status and Payment Entry happen without staff. (If the shop doesn't get that integration, the app can make the application links itself instead; see the roadmap.) If the application is refused, the Sales Order gets a note: the customer has to pay another way. A down payment the customer pays the shop directly stays to pay, like any transfer.
 
 ### Installation
 
@@ -9,9 +35,21 @@ You can install this app using the [bench](https://github.com/frappe/bench) CLI:
 ```bash
 cd $PATH_TO_YOUR_BENCH
 bench get-app erpnext --branch version-16
+bench get-app https://github.com/MrPondi/woocommerce_conduit --branch develop
 bench get-app $URL_OF_THIS_REPO --branch version-16
 bench install-app polish_payments
 ```
+
+Then:
+
+- The app makes its Modes of Payment (Przelewy24, Przelew bankowy) and, for the company of each WooCommerce Server, the Przelewy24 clearing account (an account of type Bank under Bank Accounts, "Przelewy24 - …"), set as that Mode of Payment's account. Polish Payments Settings and each provider's settings say which Mode of Payment is theirs, preset to those made; pick another if you like.
+- In Polish Payments Settings' Payment Method Map, **Add Missing Payment Methods** reads the shop's payment methods through woocommerce_conduit; give each its Mode of Payment: bank transfer and cash on delivery Przelew bankowy, Przelewy24 Przelewy24. A payment method without one is left alone.
+- The app ticks Enable Proforma Invoice in Selling Settings; pick the email template proformas go out with there.
+- Proformas are made but not emailed until you tick Email Customers in Polish Payments Settings. Tick it once the site has a working outgoing Email Account.
+- Give the company its PKO Bank Account (the proforma prints its number; statements are imported into it), and upload statements as PKO Statement Imports.
+- Przelewy24 Settings and Credit Agricole Settings are under Providers on the Payments workspace.
+- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel.
+- Fill in Credit Agricole Settings: the shop's id with the bank (PSP…), the password agreed with it, and which id the bank knows orders by (the WooCommerce ID, as the shop's integration sends it). Map the shop's Credit Agricole payment method to its Mode of Payment, Credit Agricole Raty, in the Payment Method Map.
 
 ### Contributing
 
@@ -28,13 +66,13 @@ Pre-commit is configured to use the following tools for checking and formatting 
 - eslint
 - prettier
 - pyupgrade
+
 ### CI
 
 This app can use GitHub Actions for CI. The following workflows are configured:
 
 - CI: Installs this app and runs unit tests on every push to `version-16` branch.
 - Linters: Runs [Frappe Semgrep Rules](https://github.com/frappe/semgrep-rules) and [pip-audit](https://pypi.org/project/pip-audit/) on every pull request.
-
 
 ### License
 
