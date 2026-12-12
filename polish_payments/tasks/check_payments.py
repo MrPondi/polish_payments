@@ -97,7 +97,8 @@ def check_payments() -> None:
 
 
 def commit():
-	frappe.db.commit()  # nosemgrep: each order is booked for good once checked, as a Data Import does
+	# Each order is booked for good once checked, as a Data Import does
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 
 def rollback():
@@ -388,7 +389,7 @@ def check_payment(sales_order: str) -> dict:
 	try:
 		confirmation = check_order(doc.name, wc_order, processor)
 	except ProcessorError as error:
-		frappe.throw(_("{0} couldn't be asked: {1}").format(processor.name, error))
+		frappe.throw(_("{0} couldn't be asked: {1}").format(processor.name, str(error)))
 	if not confirmation:
 		frappe.throw(_("Sales Order {0} takes no payment").format(doc.name))
 	return {

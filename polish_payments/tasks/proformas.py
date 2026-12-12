@@ -161,7 +161,7 @@ def get_unpaid_proformas() -> list[str]:
 
 
 @frappe.whitelist()
-def get_unpaid_bank_transfers_card(filters=None) -> dict:
+def get_unpaid_bank_transfers_card(filters: str | dict | list | None = None) -> dict:
 	"""
 	The workspace's Number Card of the bank transfers still unpaid a week after their proforma, which opens them
 	"""

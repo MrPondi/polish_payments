@@ -41,7 +41,7 @@ class Przelewy24Settings(Document):
 				return
 		except Przelewy24Error as error:
 			frappe.throw(
-				_("Przelewy24 couldn't be asked whether it takes the credentials: {0}").format(error)
+				_("Przelewy24 couldn't be asked whether it takes the credentials: {0}").format(str(error))
 			)
 		frappe.throw(_("Przelewy24 doesn't take this POS ID and report key"))
 

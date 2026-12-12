@@ -84,7 +84,7 @@ class CheckCase(IntegrationTestCase):
 			check_payments,
 			"load_orders",
 			side_effect=lambda server, ids, meta_keys: {
-				i: self.wc_orders[i] for i in map(str, ids) if i in self.wc_orders
+				str(i): self.wc_orders[str(i)] for i in ids if str(i) in self.wc_orders
 			},
 		)
 		# A test's documents are rolled back after it, not committed, and its errors aren't logged: Error Logs
