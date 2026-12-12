@@ -20,6 +20,13 @@ REFUSED = "Refused"
 NEEDS_REVIEW = "Needs Review"
 
 
+class ProcessorError(Exception):
+	"""
+	A processor couldn't be asked, or didn't answer as documented. It says nothing about the order, so nothing
+	is recorded for it.
+	"""
+
+
 @dataclass(frozen=True)
 class Processor:
 	# Its name, as Payment Confirmations and Integration Requests name it

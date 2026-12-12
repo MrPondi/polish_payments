@@ -8,9 +8,32 @@ app_license = "gpl-3.0"
 # The Sales Orders are woocommerce_conduit's, and so is how the shop is read
 required_apps = ["erpnext", "woocommerce_conduit"]
 
+app_logo_url = "/assets/polish_payments/images/polish-payments-logo.svg"
+app_home = "/desk/polish-payments"
+add_to_apps_screen = [
+	{
+		"name": app_name,
+		"logo": app_logo_url,
+		"title": app_title,
+		"route": app_home,
+	}
+]
+
 # The Modes of Payment, the processors' clearing accounts, the settings' defaults and Selling Settings'
 # proformas, made when missing
 after_install = "polish_payments.install.after_install"
 after_migrate = "polish_payments.install.after_migrate"
 
 export_python_type_annotations = True
+
+doctype_js = {
+	# The Check Payment button
+	"Sales Order": "public/js/sales_order.js",
+}
+
+scheduler_events = {
+	# The processors are asked about the unpaid orders every hour, as conduit pulls them in
+	"hourly_long": [
+		"polish_payments.tasks.check_payments.check_payments",
+	],
+}

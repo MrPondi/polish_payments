@@ -12,6 +12,7 @@
   "pos_id",
   "column_break_credentials",
   "report_key",
+  "log_all_requests",
   "booking_section",
   "mode_of_payment"
  ],
@@ -59,6 +60,13 @@
    "length": 255,
    "mandatory_depends_on": "eval:doc.enabled",
    "description": "The panel's key for reports (Klucz do raportów), not the CRC key"
+  },
+  {
+   "fieldname": "log_all_requests",
+   "fieldtype": "Check",
+   "label": "Log All Requests",
+   "default": "0",
+   "description": "Keep every request and Przelewy24's answer as an Integration Request, not only the failed ones"
   },
   {
    "fieldname": "booking_section",

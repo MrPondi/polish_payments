@@ -4,7 +4,7 @@ Finds out which Sales Orders have been paid, by asking the Polish payment proces
 
 The Sales Orders are those of WooCommerce orders, which [woocommerce_conduit](https://github.com/MrPondi/woocommerce_conduit) brings into ERPNext. The shop's own plugins and staff charge the customers; this app only finds out what was paid, and books it.
 
-> **Status:** planned, not built yet. [ROADMAP.md](ROADMAP.md) is the implementation plan.
+> **Status:** Przelewy24 is built, and waits for its credentials. The PKO statements and Credit Agricole are still to come: [ROADMAP.md](ROADMAP.md) is the plan.
 
 ### What it does
 
@@ -47,8 +47,8 @@ Then:
 - The app ticks Enable Proforma Invoice in Selling Settings; pick the email template proformas go out with there.
 - Proformas are made but not emailed until you tick Email Customers in Polish Payments Settings. Tick it once the site has a working outgoing Email Account.
 - Give the company its PKO Bank Account (the proforma prints its number; statements are imported into it), and upload statements as PKO Statement Imports.
-- Przelewy24 Settings and Credit Agricole Settings are under Providers on the Payments workspace.
-- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel.
+- Przelewy24 Settings (and Credit Agricole Settings, once built) are under Providers on the Polish Payments workspace.
+- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel, and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour, and from a Sales Order's Check Payment button. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace.
 - Fill in Credit Agricole Settings: the shop's id with the bank (PSP…), the password agreed with it, and which id the bank knows orders by (the WooCommerce ID, as the shop's integration sends it). Map the shop's Credit Agricole payment method to its Mode of Payment, Credit Agricole Raty, in the Payment Method Map.
 
 ### Contributing

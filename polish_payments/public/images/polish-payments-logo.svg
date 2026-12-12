@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <rect x="4" y="12" width="56" height="40" rx="8" fill="#DC143C"/>
+  <rect x="4" y="12" width="56" height="20" rx="8" fill="#FFFFFF"/>
+  <rect x="4" y="24" width="56" height="8" fill="#FFFFFF"/>
+  <rect x="4" y="12" width="56" height="40" rx="8" fill="none" stroke="#1F272E" stroke-width="3"/>
+  <text x="32" y="47" font-family="Inter, Arial, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF" text-anchor="middle">zł</text>
+</svg>

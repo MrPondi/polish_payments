@@ -1,0 +1,141 @@
+{
+ "app": "polish_payments",
+ "charts": [],
+ "content": "[{\"id\": \"ppcard0000\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Payments to Review\", \"col\": 4}}, {\"id\": \"ppcard0001\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Refused Payments\", \"col\": 4}}, {\"id\": \"ppspacer01\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"ppshort000\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Payment Confirmation\", \"col\": 3}}, {\"id\": \"ppshort001\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Integration Requests\", \"col\": 3}}, {\"id\": \"ppshort002\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Polish Payments Settings\", \"col\": 3}}, {\"id\": \"ppspacer02\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"pplinks000\", \"type\": \"card\", \"data\": {\"card_name\": \"Payments\", \"col\": 4}}, {\"id\": \"pplinks001\", \"type\": \"card\", \"data\": {\"card_name\": \"Providers\", \"col\": 4}}, {\"id\": \"pplinks002\", \"type\": \"card\", \"data\": {\"card_name\": \"Setup\", \"col\": 4}}]",
+ "creation": "2026-12-12 12:00:00.000000",
+ "custom_blocks": [],
+ "docstatus": 0,
+ "doctype": "Workspace",
+ "hide_custom": 0,
+ "icon": "credit-card",
+ "idx": 0,
+ "indicator_color": "green",
+ "is_hidden": 0,
+ "label": "Polish Payments",
+ "link_type": "DocType",
+ "links": [
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Payments",
+   "link_count": 2,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Payment Confirmation",
+   "link_count": 0,
+   "link_to": "Payment Confirmation",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Payment Entry",
+   "link_count": 0,
+   "link_to": "Payment Entry",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Providers",
+   "link_count": 1,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Przelewy24 Settings",
+   "link_count": 0,
+   "link_to": "Przelewy24 Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Setup",
+   "link_count": 2,
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Card Break"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Polish Payments Settings",
+   "link_count": 0,
+   "link_to": "Polish Payments Settings",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  },
+  {
+   "hidden": 0,
+   "is_query_report": 0,
+   "label": "Mode of Payment",
+   "link_count": 0,
+   "link_to": "Mode of Payment",
+   "link_type": "DocType",
+   "onboard": 0,
+   "type": "Link"
+  }
+ ],
+ "modified": "2026-12-12 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Polish Payments",
+ "name": "Polish Payments",
+ "number_cards": [
+  {
+   "label": "Payments to Review",
+   "number_card_name": "Payments to Review"
+  },
+  {
+   "label": "Refused Payments",
+   "number_card_name": "Refused Payments"
+  }
+ ],
+ "owner": "Administrator",
+ "public": 1,
+ "quick_lists": [],
+ "roles": [],
+ "sequence_id": 0.0,
+ "shortcuts": [
+  {
+   "color": "Grey",
+   "doc_view": "",
+   "label": "Payment Confirmation",
+   "link_to": "Payment Confirmation",
+   "type": "DocType"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "",
+   "label": "Integration Requests",
+   "link_to": "Integration Request",
+   "type": "DocType",
+   "stats_filter": "[[\"Integration Request\", \"integration_request_service\", \"=\", \"Przelewy24\"]]"
+  },
+  {
+   "color": "Grey",
+   "doc_view": "",
+   "label": "Polish Payments Settings",
+   "link_to": "Polish Payments Settings",
+   "type": "DocType"
+  }
+ ],
+ "standard": 1,
+ "title": "Polish Payments",
+ "type": "Workspace"
+}
