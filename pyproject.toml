@@ -3,7 +3,7 @@ name = "polish_payments"
 authors = [
     { name = "Karol Parzonka", email = "me@pondi.dev"}
 ]
-description = "Charge Sales Orders with Polish payment processors and record Payment Entries"
+description = "Finds out which Sales Orders have been paid, from the Polish payment processors and bank statements, and books their Payment Entries"
 requires-python = ">=3.14"
 readme = "README.md"
 dynamic = ["version"]

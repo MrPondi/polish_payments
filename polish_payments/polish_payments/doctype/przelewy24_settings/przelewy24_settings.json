@@ -1,0 +1,119 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-12 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "sandbox",
+  "credentials_section",
+  "merchant_id",
+  "pos_id",
+  "column_break_credentials",
+  "report_key",
+  "booking_section",
+  "mode_of_payment"
+ ],
+ "fields": [
+  {
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled",
+   "default": "0",
+   "description": "Check the payments of the orders whose payment method maps to the Mode of Payment below, every hour and from the Sales Order's Check Payment button"
+  },
+  {
+   "fieldname": "sandbox",
+   "fieldtype": "Check",
+   "label": "Sandbox",
+   "default": "0",
+   "description": "Ask sandbox.przelewy24.pl rather than secure.przelewy24.pl"
+  },
+  {
+   "fieldname": "credentials_section",
+   "fieldtype": "Section Break",
+   "label": "Credentials",
+   "description": "From the Przelewy24 panel. The REST API is asked with the POS ID and the report key; nothing is ever charged or changed."
+  },
+  {
+   "fieldname": "merchant_id",
+   "fieldtype": "Data",
+   "label": "Merchant ID"
+  },
+  {
+   "fieldname": "pos_id",
+   "fieldtype": "Data",
+   "label": "POS ID",
+   "mandatory_depends_on": "eval:doc.enabled",
+   "description": "The shop's POS ID, the merchant ID unless Przelewy24 gave it another"
+  },
+  {
+   "fieldname": "column_break_credentials",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "report_key",
+   "fieldtype": "Password",
+   "label": "Report Key",
+   "length": 255,
+   "mandatory_depends_on": "eval:doc.enabled",
+   "description": "The panel's key for reports (Klucz do raportów), not the CRC key"
+  },
+  {
+   "fieldname": "booking_section",
+   "fieldtype": "Section Break",
+   "label": "Booking"
+  },
+  {
+   "fieldname": "mode_of_payment",
+   "fieldtype": "Link",
+   "options": "Mode of Payment",
+   "label": "Mode of Payment",
+   "default": "Przelewy24",
+   "description": "The orders whose payment method maps to it are Przelewy24's. Its account for the Sales Order's company is the clearing account their Payment Entries are booked on, which the app makes when it has none."
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-12 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Polish Payments",
+ "name": "Przelewy24 Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 0,
+   "delete": 0,
+   "submit": 0,
+   "email": 0,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "share": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "write": 1,
+   "create": 0,
+   "delete": 0,
+   "submit": 0,
+   "email": 0,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "share": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
