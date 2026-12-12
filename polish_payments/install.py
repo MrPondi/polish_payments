@@ -2,6 +2,7 @@ import frappe
 
 from polish_payments.payment_methods import SETTINGS, make_clearing_accounts, make_modes_of_payment
 from polish_payments.processors import PROCESSORS
+from polish_payments.proforma_print import PRINT_FORMAT
 
 
 def after_install():
@@ -24,6 +25,7 @@ def set_up() -> None:
 		set_settings_defaults(doctype)
 	make_clearing_accounts()
 	enable_proformas()
+	set_proforma_print_format()
 
 
 def set_settings_defaults(doctype: str) -> None:
@@ -52,3 +54,13 @@ def enable_proformas() -> None:
 	"""
 	if not frappe.db.get_single_value("Selling Settings", "enable_proforma_invoice"):
 		frappe.db.set_single_value("Selling Settings", "enable_proforma_invoice", 1)
+
+
+def set_proforma_print_format() -> None:
+	"""
+	The Polish "Faktura proforma" as the default proforma print format, unless a person picked another
+	"""
+	if frappe.db.exists("Print Format", PRINT_FORMAT) and not frappe.db.get_single_value(
+		"Selling Settings", "default_proforma_print_format"
+	):
+		frappe.db.set_single_value("Selling Settings", "default_proforma_print_format", PRINT_FORMAT)

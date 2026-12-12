@@ -1,6 +1,6 @@
 {
  "app": "polish_payments",
- "creation": "2026-12-12 12:00:00.000000",
+ "creation": "2026-12-12 18:00:00.000000",
  "docstatus": 0,
  "doctype": "Sidebar",
  "header_icon": "credit-card",
@@ -37,6 +37,22 @@
    "type": "Link",
    "link_to": "Payment Confirmation",
    "icon": "badge-check"
+  },
+  {
+   "added": 0,
+   "child": 0,
+   "collapsible": 1,
+   "hidden": 0,
+   "indent": 0,
+   "is_default_module": 0,
+   "keep_closed": 0,
+   "label": "Proforma Invoice",
+   "link_type": "DocType",
+   "open_in_new_tab": 0,
+   "show_arrow": 0,
+   "type": "Link",
+   "link_to": "Proforma Invoice",
+   "icon": "file-text"
   },
   {
    "added": 0,
@@ -147,7 +163,7 @@
    "link_to": "Mode of Payment"
   }
  ],
- "modified": "2026-12-12 12:00:00.000000",
+ "modified": "2026-12-12 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Polish Payments",

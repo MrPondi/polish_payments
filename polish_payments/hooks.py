@@ -26,6 +26,18 @@ after_migrate = "polish_payments.install.after_migrate"
 
 export_python_type_annotations = True
 
+jinja = {
+	# What the "Faktura proforma" print format shows beyond the Sales Order's own fields
+	"methods": ["polish_payments.proforma_print.get_proforma_details"],
+}
+
+doc_events = {
+	"Sales Order": {
+		# A bank transfer order's proforma, made by a job after commit
+		"on_submit": "polish_payments.tasks.proformas.enqueue_proforma",
+	},
+}
+
 doctype_js = {
 	# The Check Payment button
 	"Sales Order": "public/js/sales_order.js",
