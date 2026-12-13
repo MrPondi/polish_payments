@@ -125,7 +125,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 ## Later
 
 - **The processors' payouts and commissions.** Przelewy24 pays the shop's balance out to PKO on request or monthly (its batches: `GET /api/v1/report/history?type=batch`, `GET /api/v1/report/batch/details`, with the `fee` of each transaction); Credit Agricole pays the day after, one transfer for every customer accepted. Each payout would move its orders' money from the processor's clearing account to PKO, book what the processor kept, and be reconciled with the payout on the statement, which phase 2 leaves out today. Until then people book the payouts by hand (an Internal Transfer from the clearing account to PKO). Each Payment Confirmation already keeps its transaction's fee (Przelewy24's `fee`), and the workspace's Processor Fees card adds them up, so the commission of a payout can be checked against them, but nothing books them yet.
-- **Advance invoice when paid** (faktura zaliczkowa). Polish VAT is due when an advance comes in (art. 19a ust. 8), so a payment booked before delivery may need a VAT invoice of the advance, and the final invoice then takes it. ERPNext has the parts (Advance Taxes and Charges on a Payment Entry, Company's `book_advance_payments_in_separate_party_account`), the accountant decides how. Or invoicing on payment, as conduit's Order Import does (`make_invoice`). KSeF decides how invoices are issued, and is out of this app.
+- **Advance invoice when paid** (faktura zaliczkowa). Polish VAT is due when an advance comes in (art. 19a ust. 8), so a payment booked before delivery may need a VAT invoice of the advance, and the final invoice then takes it. ERPNext has the parts (Advance Taxes and Charges on a Payment Entry, Company's `book_advance_payments_in_separate_party_account`), the accountant decides how. Or invoicing on payment, as conduit's Order Import does (`make_invoice`). KSeF decides how invoices are issued, and is `ksef_bridge`'s, not this app's (its phase 4).
 - **Refunds:** Przelewy24's status 3, Credit Agricole's withdrawals after S60, and transfers back to customers are left to people. Booking them waits until they are frequent: the shop has made no WooCommerce refund since 2025 (conduit's ROADMAP).
 - **Statements without a person:** PKO's API or a scheduled export instead of uploading files, once the import is trusted.
 - **Credit Agricole's push:** the bank can call the shop when a status changes (`applicationStatusModified`, or a POST answered `OK`) instead of being asked hourly. Needs a public endpoint and the bank's configuration; hourly is enough for now.
@@ -144,6 +144,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 
 ## Not planned
 
+- **KSeF.** The invoices received in KSeF, and later sending the company's own, are `ksef_bridge`'s, an app of its own beside this one: purchase invoices, not the shop's payments, and it needs ERPNext alone.
 - **Furgonetka Koszyk.** Its gateways leave the shop once ERPNext runs its back office.
 - **Charging customers** (registering transactions, payment links, ERPNext Payment Requests). The shop's own plugins and its staff do that. This app only finds out what was paid.
 - **Finding processor payments on the bank statement.** Their APIs are trusted; their payouts are a separate matter (see Later).
