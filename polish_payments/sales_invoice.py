@@ -1,11 +1,15 @@
 """
-Every Sales Invoice is dated when it is submitted, not when it was drafted or paid: invoices haven't been
-backdated since KSeF started.
+The app's rules for every Sales Invoice: dated when it is submitted, not when it was drafted or paid (invoices
+haven't been backdated since KSeF started), and, while the switch is on, a consumer's submitted only with its
+fiscal receipt.
 """
 
 import frappe
 from erpnext.accounts.party import get_due_date
-from frappe.utils import getdate, now_datetime
+from frappe import _
+from frappe.utils import cint, cstr, getdate, now_datetime
+
+from polish_payments.payment_methods import SETTINGS
 
 
 def date_when_submitted(doc, method=None) -> None:
@@ -41,3 +45,52 @@ def date_when_submitted(doc, method=None) -> None:
 def is_due_before(doc, posting_date) -> bool:
 	due_dates = [doc.get("due_date"), *(row.due_date for row in doc.get("payment_schedule") or [])]
 	return any(due_date and getdate(due_date) < getdate(posting_date) for due_date in due_dates)
+
+
+# Polish Payments Settings' switch: "Consumer Invoices as Drafts, Printed on Submit"
+CONSUMER_INVOICES_AS_DRAFTS = "consumer_invoices_as_drafts"
+# A fiscal_status that says the invoice needs no receipt, which conduit's Order Import sets on its invoices
+NOT_REQUIRED = "Not Required"
+
+
+def consumer_invoices_as_drafts() -> bool:
+	return bool(cint(frappe.db.get_single_value(SETTINGS, CONSUMER_INVOICES_AS_DRAFTS)))
+
+
+def needs_receipt(invoice) -> bool:
+	"""
+	Whether an invoice is a consumer's that is submitted only with its fiscal receipt: while the switch is on,
+	one without the buyer's NIP, not a return, and not marked as needing none (conduit's Order Import marks the
+	invoices of the orders another program invoiced)
+	"""
+	return (
+		consumer_invoices_as_drafts()
+		and not cstr(invoice.get("tax_id")).strip()
+		and not invoice.get("is_return")
+		and invoice.get("fiscal_status") != NOT_REQUIRED
+		and not frappe.flags.woocommerce_order_import
+	)
+
+
+def refuse_consumer_invoice_without_receipt(doc, method=None) -> None:
+	"""
+	Sales Invoice before_submit: while the switch is on, a consumer invoice is submitted only with its fiscal
+	receipt. Printing it, through a fiscal printer app's `fiscal_printer` hook, isn't built yet, so until it is
+	such an invoice can't be submitted at all.
+	"""
+	if not needs_receipt(doc):
+		return
+	label = _("Consumer Invoices as Drafts, Printed on Submit")
+	if not frappe.get_hooks("fiscal_printer"):
+		frappe.throw(
+			_(
+				"{0} has no buyer's NIP, so it is submitted only with its fiscal receipt, and no fiscal printer app is installed. Turn off {1} in Polish Payments Settings, or install the printer's app."
+			).format(doc.name, frappe.bold(label)),
+			title=_("No fiscal printer"),
+		)
+	frappe.throw(
+		_(
+			"{0} has no buyer's NIP, so it is submitted only with its fiscal receipt, which Polish Payments can't print yet. Turn off {1} in Polish Payments Settings meanwhile."
+		).format(doc.name, frappe.bold(label)),
+		title=_("Fiscal receipt not printed"),
+	)

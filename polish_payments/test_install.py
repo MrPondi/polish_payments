@@ -126,6 +126,7 @@ class TestSettingsDefaults(IntegrationTestCase):
 			frappe.db.get_singles_dict(SETTINGS),
 			{
 				"bank_transfer_mode_of_payment": BANK_TRANSFER,
+				"consumer_invoices_as_drafts": "0",
 				"email_customers": "0",
 				"lookback_days": "60",
 				"make_proformas": "1",

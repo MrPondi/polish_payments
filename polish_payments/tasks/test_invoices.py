@@ -4,7 +4,7 @@ import frappe
 from frappe.utils import getdate, today
 
 from polish_payments.booking import book_advance_payment
-from polish_payments.payment_methods import PRZELEWY24
+from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.tasks import check_payments, invoices
 from polish_payments.tasks.invoices import enqueue_invoice, get_uninvoiceable_reason, make_invoice
 from polish_payments.tasks.test_check_payments import CheckCase
@@ -119,3 +119,23 @@ class TestInvoices(CheckCase):
 		)
 		self.assertTrue(any("No income account" in comment for comment in comments), comments)
 		self.assertTrue(frappe.db.exists("Payment Confirmation", {"sales_order": sales_order.name}))
+
+	def test_while_the_switch_is_on_a_consumers_invoice_is_kept_as_a_draft(self):
+		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		invoice = frappe.get_doc("Sales Invoice", make_invoice(sales_order.name))
+		self.assertEqual(invoice.docstatus, 0)
+		self.assertFalse(invoice.tax_id)
+		self.assertEqual([row.allocated_amount for row in invoice.advances], [1234.5])
+		# The draft is its invoice: the order gets no other
+		self.assertIsNone(make_invoice(sales_order.name))
+
+	def test_while_the_switch_is_on_a_companys_invoice_is_submitted(self):
+		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+		sales_order = self.add_order()
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "PL5260250995")
+		check_payments.check_payments()
+		invoice = frappe.get_doc("Sales Invoice", make_invoice(sales_order.name))
+		self.assertEqual(invoice.tax_id, "PL5260250995")
+		self.assertEqual(invoice.docstatus, 1)
