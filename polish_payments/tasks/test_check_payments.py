@@ -43,7 +43,7 @@ def make_transaction(**values):
 		"status": 2,
 		"amount": 123450,
 		"currency": "PLN",
-		"dateOfTransaction": f"{PAID_ON} 10:00:00",
+		"dateOfTransaction": getdate(PAID_ON).strftime("%Y%m%d") + "1000",
 		**values,
 	}
 

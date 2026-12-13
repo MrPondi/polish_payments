@@ -13,6 +13,8 @@ from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.check import parse_transaction_date, parse_whole_number, to_grosze
 
 YESTERDAY = add_days(today(), -1)
+# As Przelewy24 writes its dates: YYYYMMDDHHMM, in Poland's time
+YESTERDAY_COMPACT = getdate(YESTERDAY).strftime("%Y%m%d")
 
 
 def make_wc_order(total="1234.50", currency="PLN", **meta):
@@ -34,8 +36,8 @@ def make_transaction(**values):
 		"status": 2,
 		"amount": 123450,
 		"currency": "PLN",
-		"date": f"{YESTERDAY} 09:55:00",
-		"dateOfTransaction": f"{YESTERDAY} 10:00:00",
+		"date": f"{YESTERDAY_COMPACT}0955",
+		"dateOfTransaction": f"{YESTERDAY_COMPACT}1000",
 		"clientEmail": "buyer@example.com",
 		"batchId": 0,
 		"fee": "0",
@@ -138,6 +140,10 @@ class TestParsing(IntegrationTestCase):
 		def local(text, zone):
 			return datetime.fromisoformat(text).replace(tzinfo=zone).astimezone(system).replace(tzinfo=None)
 
+		# As Przelewy24 writes them (order 8681's, which the shop shows as paid at 22:27:59 in Poland)
+		self.assertEqual(parse_transaction_date("202611302227"), local("2026-11-30 22:27:00", warsaw))
+		self.assertEqual(parse_transaction_date("20260710140322"), local("2026-07-10 14:03:22", warsaw))
+		self.assertEqual(parse_transaction_date(202611302227), local("2026-11-30 22:27:00", warsaw))
 		self.assertEqual(parse_transaction_date("2026-12-10 14:03:22"), local("2026-12-10 14:03:22", warsaw))
 		self.assertEqual(parse_transaction_date("2026-12-10T14:03:22"), local("2026-12-10 14:03:22", warsaw))
 		self.assertEqual(
@@ -146,7 +152,7 @@ class TestParsing(IntegrationTestCase):
 		self.assertEqual(
 			parse_transaction_date("2026-07-10T14:03:22+02:00"), local("2026-07-10 14:03:22", warsaw)
 		)
-		for value in (None, "", "10.12.2026", "20261210140322", "yesterday", 1797076285):
+		for value in (None, "", "10.12.2026", "202613302227", "2026113022", "yesterday", 1797076285):
 			with self.subTest(value=value):
 				self.assertIsNone(parse_transaction_date(value))
 

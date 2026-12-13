@@ -37,6 +37,8 @@ STATUS_NAMES = {
 }
 # Przelewy24 is Polish: a date it gives without a time zone is taken as Poland's time
 PRZELEWY24_TIMEZONE = ZoneInfo("Europe/Warsaw")
+# How Przelewy24 writes its dates (`date`, `dateOfTransaction`), by their number of digits
+COMPACT_DATE_FORMATS = {12: "%Y%m%d%H%M", 14: "%Y%m%d%H%M%S"}
 # What of the transaction a Payment Confirmation keeps, for a person to read. Not the customer's data.
 KEPT_FIELDS = (
 	"orderId",
@@ -208,16 +210,20 @@ def format_grosze(amount: int) -> str:
 
 def parse_transaction_date(value) -> datetime | None:
 	"""
-	When Przelewy24 says the transaction was paid, in the system's time zone, without one. An ISO 8601 date and
-	time (with a space or a T) is read; one with an offset is converted, one without is taken as Poland's time.
-	Anything else is None.
+	When Przelewy24 says the transaction was paid, in the system's time zone, without one. Przelewy24 writes it
+	as digits, `YYYYMMDDHHMM` (`202611302227`), in Poland's time: its real answers give the minute the shop's
+	order shows as paid. An ISO 8601 date and time is read too; one with an offset is converted, one without is
+	taken as Poland's time. Anything else is None.
 	"""
 	text = cstr(value).strip()
 	if not text:
 		return None
 	try:
-		moment = datetime.fromisoformat(text)
-	except ValueError:
+		if text.isdigit():
+			moment = datetime.strptime(text, COMPACT_DATE_FORMATS[len(text)])
+		else:
+			moment = datetime.fromisoformat(text)
+	except (KeyError, ValueError):
 		return None
 	if moment.tzinfo is None:
 		moment = moment.replace(tzinfo=PRZELEWY24_TIMEZONE)

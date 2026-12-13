@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import frappe
 from frappe.tests import IntegrationTestCase
+from frappe.utils import cint
 
 from polish_payments.install import set_up
 from polish_payments.payment_methods import BANK_TRANSFER, PRZELEWY24, get_mode_of_payment_account
@@ -19,11 +20,13 @@ class TestPrzelewy24Settings(IntegrationTestCase):
 		frappe.db.savepoint("przelewy24_settings_test")
 		self.addCleanup(frappe.db.rollback, save_point="przelewy24_settings_test")
 		set_up()
+		# The site's own settings may be enabled, with real credentials: each test starts from disabled ones
+		frappe.db.set_single_value("Przelewy24 Settings", "enabled", 0)
 		self.settings = frappe.get_doc("Przelewy24 Settings")
 
 	def test_it_is_preset_to_the_mode_of_payment_made_and_disabled(self):
 		self.assertEqual(self.settings.mode_of_payment, PRZELEWY24)
-		self.assertFalse(frappe.db.get_single_value("Przelewy24 Settings", "enabled"))
+		self.assertFalse(cint(frappe.get_meta("Przelewy24 Settings").get_field("enabled").default))
 
 	def test_the_bank_transfer_mode_of_payment_can_not_be_picked(self):
 		self.settings.mode_of_payment = BANK_TRANSFER
