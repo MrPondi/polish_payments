@@ -116,6 +116,14 @@ class CheckCase(IntegrationTestCase):
 			pluck="name",
 		)
 
+	def assert_booked(self, sales_order):
+		"""
+		That the Sales Order's payment was booked, saying why not when it wasn't
+		"""
+		confirmation = self.get_confirmation(sales_order)
+		self.assertIsNotNone(confirmation, "No Payment Confirmation was made")
+		self.assertEqual(confirmation.status, "Booked", confirmation.message)
+
 	def get_confirmation(self, sales_order):
 		names = frappe.get_all("Payment Confirmation", filters={"sales_order": sales_order}, pluck="name")
 		self.assertLessEqual(len(names), 1)
@@ -127,6 +135,7 @@ class TestBooking(CheckCase):
 		sales_order = self.add_order()
 		check_payments.check_payments()
 
+		self.assert_booked(sales_order.name)
 		[name] = self.get_payment_entries(sales_order.name)
 		payment = frappe.get_doc("Payment Entry", name)
 		self.assertEqual(payment.docstatus, 1)
@@ -164,6 +173,7 @@ class TestBooking(CheckCase):
 		sales_order = self.add_order()
 		sales_order.update_status("Hold")
 		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
 		self.assertEqual(len(self.get_payment_entries(sales_order.name)), 1)
 
 	def test_a_transaction_the_registry_has_is_not_booked_again(self):
@@ -292,7 +302,7 @@ class TestCheckOneOrder(CheckCase):
 		sales_order = self.add_order()
 		frappe.db.set_single_value(SETTINGS, "lookback_days", 1)
 		result = check_payment(sales_order.name)
-		self.assertEqual(result["status"], "Booked")
+		self.assertEqual(result["status"], "Booked", result["message"])
 		self.assertEqual(result["payment_entry"], self.get_payment_entries(sales_order.name)[0])
 
 	def test_an_order_of_no_processor_is_refused(self):
