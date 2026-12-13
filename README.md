@@ -16,7 +16,7 @@ Each payment method of the shop is mapped to how its payments are confirmed:
 | **Przelewy24** | – | Przelewy24's API: the payment is done | A Payment Entry from the customer into a Przelewy24 clearing account |
 | **Credit Agricole Raty 0%** | – (the customer fills in the bank's form at checkout, through the shop's Credit Agricole integration) | Credit Agricole's API: the loan agreement is signed and approved | A Payment Entry from the customer, for the financed amount, into a Credit Agricole clearing account |
 
-The processors are checked every hour, and from the Sales Order's **Check Payment** button. Their word is trusted: nothing waits for their money to reach the bank. Moving it from the clearing accounts to PKO, and the commissions they keep, come later.
+The processors are checked every hour, and on demand from the **Check Payments** button of their settings, for every order or for one Sales Order. Their word is trusted: nothing waits for their money to reach the bank. Moving it from the clearing accounts to PKO, and the commissions they keep, come later.
 
 From a bank statement, only **proforma transfers** are read: deposits whose title has a proforma's number, typed however the customer typed it. Everything else on the statement is left to people.
 
@@ -48,7 +48,7 @@ Then:
 - Proformas are made but not emailed until you tick Email Customers in Polish Payments Settings. Tick it once the site has a working outgoing Email Account.
 - Give the company its PKO Bank Account, as the company's default (the proforma prints its number; statements are imported into it), its NIP (Tax ID) and an Address (the proforma prints both), and upload statements as PKO Statement Imports. For amounts printed the Polish way (`6 699,00 zł`), set the number format `# ###,##` in System Settings and tick Show Currency Symbol on Right Side on the PLN Currency.
 - Przelewy24 Settings (and Credit Agricole Settings, once built) are under Providers on the Polish Payments workspace.
-- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel, and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour, and from a Sales Order's Check Payment button. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace.
+- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel, and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour; to check now, use **Check Payments** on Przelewy24 Settings, empty for every order or with one Sales Order to see what Przelewy24 says about it. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace.
 - Fill in Credit Agricole Settings: the shop's id with the bank (PSP…), the password agreed with it, and which id the bank knows orders by (the WooCommerce ID, as the shop's integration sends it). Map the shop's Credit Agricole payment method to its Mode of Payment, Credit Agricole Raty, in the Payment Method Map.
 
 ### Contributing

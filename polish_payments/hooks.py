@@ -38,10 +38,6 @@ doc_events = {
 	},
 }
 
-doctype_js = {
-	# The Check Payment button
-	"Sales Order": "public/js/sales_order.js",
-}
 
 scheduler_events = {
 	# The processors are asked about the unpaid orders every hour, as conduit pulls them in

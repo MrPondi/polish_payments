@@ -1,6 +1,7 @@
 """
 Asking the processors whether the Sales Orders of their orders were paid, and booking those they say are:
-every hour (`check_payments`) and from the Sales Order's Check Payment button (`check_payment`).
+every hour (`check_payments`), and from a processor's settings: its Check Payments button runs the hour's
+check now in the background (`check_payments_now`), or asks about one Sales Order at once (`check_payment`).
 
 The orders checked are the unpaid Sales Orders of the shops, within Polish Payments Settings' `lookback_days`,
 whose gateway maps to the Mode of Payment of an enabled processor. Their WooCommerce orders are read through
@@ -21,6 +22,7 @@ from collections import defaultdict
 import frappe
 from frappe import _
 from frappe.utils import add_days, cint, cstr, flt, getdate, now_datetime, strip_html, today
+from frappe.utils.background_jobs import is_job_enqueued
 from woocommerce_conduit.woocommerce.doctype.woocommerce_order.woocommerce_order import WooCommerceOrder
 
 from polish_payments.booking import (
@@ -63,13 +65,15 @@ KEPT_FIELDS = (
 )
 
 
-def check_payments() -> None:
+def check_payments(processor: str | None = None) -> None:
 	"""
-	Scheduler (hourly_long): check the unpaid Sales Orders of the enabled processors. Each order is committed
-	when checked, and one that fails is rolled back and logged, without stopping the others. A processor that
-	can't be asked isn't asked again in this run.
+	Scheduler (hourly_long): check the unpaid Sales Orders of the enabled processors, or of the one named. Each
+	order is committed when checked, and one that fails is rolled back and logged, without stopping the others.
+	A processor that can't be asked isn't asked again in this run.
 	"""
 	processors = get_enabled_processors()
+	if processor:
+		processors = {mode: enabled for mode, enabled in processors.items() if enabled.name == processor}
 	if not processors:
 		return
 	unreachable = set()
@@ -356,10 +360,33 @@ def same(stored, value) -> bool:
 
 
 @frappe.whitelist(methods=["POST"])
+def check_payments_now(processor: str) -> bool:
+	"""
+	A processor's settings' Check Payments, for every order: the hour's check of that processor, now, in the
+	background. Whether it was queued: False when such a run is queued or running already. Needs Payment Entry
+	create, as it may book them.
+	"""
+	frappe.has_permission("Payment Entry", "create", throw=True)
+	if processor not in {enabled.name for enabled in get_enabled_processors().values()}:
+		frappe.throw(_("{0} isn't enabled, or has no Mode of Payment").format(processor))
+	job_id = f"polish_payments_check_payments::{processor}"
+	if is_job_enqueued(job_id):
+		return False
+	frappe.enqueue(
+		"polish_payments.tasks.check_payments.check_payments",
+		queue="long",
+		job_id=job_id,
+		deduplicate=True,
+		processor=processor,
+	)
+	return True
+
+
+@frappe.whitelist(methods=["POST"])
 def check_payment(sales_order: str) -> dict:
 	"""
-	The Sales Order's Check Payment button: ask its processor now, whatever its date, and book what it says was
-	paid. Needs Payment Entry create, as it may book one.
+	A processor's settings' Check Payments, for one Sales Order: ask its processor now, whatever its date, and
+	book what it says was paid. Needs Payment Entry create, as it may book one.
 	"""
 	frappe.has_permission("Payment Entry", "create", throw=True)
 	doc = frappe.get_doc("Sales Order", sales_order)

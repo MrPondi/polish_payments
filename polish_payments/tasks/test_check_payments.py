@@ -11,7 +11,7 @@ from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.client import Przelewy24Error
 from polish_payments.tasks import check_payments
-from polish_payments.tasks.check_payments import check_payment
+from polish_payments.tasks.check_payments import check_payment, check_payments_now
 from polish_payments.tests.fixtures import (
 	ABBR,
 	COMPANY,
@@ -287,7 +287,7 @@ class TestPickingOrders(CheckCase):
 		self.assertFalse(self.get_confirmation(first.name))
 
 
-class TestCheckPaymentButton(CheckCase):
+class TestCheckOneOrder(CheckCase):
 	def test_it_books_the_sales_order_now_whatever_its_date(self):
 		sales_order = self.add_order()
 		frappe.db.set_single_value(SETTINGS, "lookback_days", 1)
@@ -308,3 +308,37 @@ class TestCheckPaymentButton(CheckCase):
 		sales_order = self.add_order()
 		self.client.get_transaction_by_session_id.side_effect = Przelewy24Error("401")
 		self.assertRaisesRegex(frappe.ValidationError, "401", check_payment, sales_order.name)
+
+
+class TestCheckPaymentsNow(CheckCase):
+	def setUp(self):
+		super().setUp()
+		self.enqueue = MagicMock()
+		self.patch(check_payments.frappe, "enqueue", new=self.enqueue)
+		self.patch(check_payments, "is_job_enqueued", return_value=False)
+
+	def test_queues_the_hours_check_of_the_processor(self):
+		self.assertTrue(check_payments_now(PRZELEWY24))
+		self.enqueue.assert_called_once()
+		args, kwargs = self.enqueue.call_args
+		self.assertEqual(args, ("polish_payments.tasks.check_payments.check_payments",))
+		self.assertEqual(kwargs["processor"], PRZELEWY24)
+		self.assertEqual(kwargs["queue"], "long")
+		self.assertEqual(kwargs["job_id"], "polish_payments_check_payments::Przelewy24")
+
+	def test_not_again_while_one_is_queued(self):
+		check_payments.is_job_enqueued.return_value = True
+		self.assertFalse(check_payments_now(PRZELEWY24))
+		self.enqueue.assert_not_called()
+
+	def test_a_disabled_processor_is_refused(self):
+		frappe.db.set_single_value("Przelewy24 Settings", "enabled", 0)
+		self.assertRaises(frappe.ValidationError, check_payments_now, PRZELEWY24)
+		self.enqueue.assert_not_called()
+
+	def test_the_run_asks_only_the_processor_named(self):
+		sales_order = self.add_order()
+		check_payments.check_payments(processor="Credit Agricole")
+		self.client.get_transaction_by_session_id.assert_not_called()
+		check_payments.check_payments(processor=PRZELEWY24)
+		self.assertEqual(self.get_confirmation(sales_order.name).status, "Booked")
