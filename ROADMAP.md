@@ -118,6 +118,95 @@ Credit Agricole's half is parked until the shop's native Credit Agricole integra
 
 Start at: Credit Agricole's "Instrukcja integracji dla sklepów internetowych" (`https://www.credit-agricole.pl/klienci-indywidualni/kredyty/instrukcja-integracji-dla-sklepow-internetowych`, sections on `getApplicationsStatus`, the status codes and `readCreditDetails`); `przelewy24/` as the model; `tasks/check_payments.py` (`book`).
 
+## Invoices once an order is paid in full, and their fiscal receipts (planned)
+
+Decided by the user. This app makes the shop's Sales Invoices, and prints a consumer's fiscal receipt before its invoice is submitted, through a connector app: [posnet_connector](https://github.com/MrPondi/posnet_connector) (on this bench, `../posnet_connector`), for the shop's Posnet Temo Online. ksef_bridge then sends every submitted invoice to KSeF and emails it to the customer (its phase 4), with no check of the receipt: a consumer's invoice is submitted only once its receipt is printed.
+
+Every sale to a buyer without a NIP is registered on the fiscal printer (a receipt) before its invoice exists in law. A consumer invoice is never issued without a receipt before it. This was planned in ksef_bridge's phase 4 at first, and moved here, as this app makes the invoices. Not built until tested at length and agreed with the accountant.
+
+### Making the invoice
+
+- **When.** Once a Sales Order is paid in full, by the Payment Entries this app books (an advance against the order), the app makes its Sales Invoice, which takes them. Never before: an order paid in part gets no invoice yet.
+- **Company or person: the NIP on the WooCommerce order** (decided). The app writes it onto the invoice, as its `tax_id`, and that field is what every later step tests. In Polish law an invoice without the buyer's NIP is not a company's, so one made by hand without it is a consumer's.
+  - **With a NIP**, the invoice is submitted at once.
+  - **Without**, while the switch is on, it is kept as a draft, for staff to submit when the fiscal printer is on: submitting prints its receipt (Fiscal receipts, below). With the switch off, it is submitted at once.
+- **Dated when submitted** (decided): every invoice takes the date and time it is submitted, not the payment's; a consumer's takes its receipt's.
+- **conduit's Order Import** makes and submits an invoice at payment today (`make_invoice`), a consumer's with no receipt. It must not invoice once the switch is on (Changes asked of woocommerce_conduit).
+
+### The switch
+
+"Consumer invoices as drafts, printed on submit" (decided), one checkbox in Polish Payments Settings for the whole site, not one per Company (decided). It is off until the old finance program is retired: ERPNext's invoices are then for the books only, and customers get the old program's.
+
+- **Off:** every invoice is submitted at once, a consumer's too, and nothing prints.
+- **Off is off.** No cut-over date: it applies to the payments completed while it is on, and never goes back to invoices made before.
+- **The order with ksef_bridge's "Send to KSeF"** (on its KSeF Connection, per Company): this one goes on first and off last, so a consumer invoice is never sent to KSeF without its receipt.
+
+  | This switch | ksef_bridge's | What happens |
+  |---|---|---|
+  | off | off | Every invoice submitted at once; nothing printed or sent (the old program issues them). |
+  | on | off | Consumer invoices wait as drafts; staff submit them, and they print. Nothing goes to KSeF. |
+  | on | on | The whole flow. |
+  | off | on | Not allowed: consumer invoices would be submitted without a receipt, then sent. |
+
+  This one refuses to be turned off while ksef_bridge's is on for any company, and ksef_bridge's refuses to be turned on for a company while this one is off. Each checks the other softly, when it is installed: neither app depends on the other.
+- **A payment never reaches the printer.** While the switch is on, the app's own jobs never submit a consumer invoice: only staff's Submit prints. So a printer that is off makes no errors pile up through the day.
+
+### Fiscal receipts
+
+- **Which invoices.** While the switch is on, every Sales Invoice without the buyer's NIP is printed when it is submitted, one made by hand included: no exceptions. A return or correction (`is_return`, a refund to zero included) never goes through the printer.
+- **Commercial invoices are untouched.** An invoice with the buyer's NIP is never printed, as a B2B sale is documented by its KSeF invoice. It is submitted with no fiscal step, check or wait.
+- **Nothing prints on its own**, on save or on a schedule. A draft without a NIP has `fiscal_status` Pending until it is submitted.
+- **Submitting prints.** Submitting a Pending invoice prints its receipt, and the invoice is submitted only if the receipt prints. Staff submit whenever they like, with the printer on:
+  - **one invoice** with the form's Submit;
+  - **many** with the list's Actions → Submit. Frappe submits fewer than 20 inside the request, and up to 500 in a background job (`short` queue, 1000 s timeout). Each invoice is committed on its own, and one that fails is rolled back alone while the rest carry on. Sales Invoice isn't `queue_in_background`, so `doc.submit()` runs this app's hooks directly.
+
+  There is no button of this app's own for printing.
+- **A bulk Submit stops at the printer** (decided). The loop goes through the invoices in order, each printed and submitted before the next.
+  - The first that fails at the printer makes the rest of the run fail at once, without trying the printer again: they stay Pending drafts, for the next Submit once the printer is back. The printer is tried once per run, not once per invoice, so the run never waits out a connection timeout per invoice.
+  - The invoices printed before it are submitted.
+  - One that printed but whose submit rolled back is a Printed draft, locked (below). Submitted again, alone or in another batch, it is submitted without going to the printer.
+  - **Every failure says which of three it is** (decided), and posnet_connector shows it as an error banner at the top of the invoice:
+    1. **The invoice is invalid**, found by the connector's own checks before anything is sent (the lines don't add up to the total, a VAT rate without a slot, a Mode of Payment without a type). It concerns that invoice alone: the run carries on.
+    2. **The printer failed**: Offline, Uncertain, or the printer's own error. It stops the rest of the run.
+    3. **Not tried**, as an earlier invoice of the run failed at the printer (2). Nothing was sent.
+- **The Sales Invoice is the only record** (decided): its fiscal state is on the invoice itself, in no other doctype, as the invoice may not properly exist without its receipt. The fields are custom fields in `custom_fields.py`, read-only and no-copy:
+  - `fiscal_status`: Not Required (the buyer has a NIP, a return, or submitted with the switch off), Pending, Printed, Uncertain or Failed;
+  - the receipt's number, the printer's unique number, when it was printed, and the last message, including the printer's error;
+  - the last failure's category (invalid invoice, printer failed, not tried), which posnet_connector's banner shows;
+  - the exchange with the printer at the last attempt, as the connector logged it (a long text field: the log is on the invoice too).
+- **How Submit prints, exactly once.** The printing happens inside the submit's own transaction, so a rollback must not lose a receipt that was printed:
+  - **Every invoice is dated when it is submitted** (decided): `before_submit` sets its posting date and time to now (`set_posting_time`). A consumer invoice is dated when its receipt prints, as the receipt comes first: the Printed answer carries the receipt's date and time, and the invoice takes them (a receipt of another date throws, as The clock says). On a draft that is already Printed (below), it takes the receipt's date, time and number instead, and nothing prints.
+  - `on_submit` prints last, after ERPNext's own `on_submit` has made the GL and stock entries, so most failures happen before anything prints. Just before printing, it sets a marker in Redis (`frappe.cache`) that no DB rollback undoes.
+  - **The receipt prints:** its fields are written on the invoice in the same transaction. A `frappe.db.after_rollback` callback (Frappe 16: it runs after a full rollback, in a fresh transaction) is queued with them. If anything after the print fails, the rollback undoes the submit, and the callback writes the same fields onto the draft and commits. The invoice is then a draft with `fiscal_status` Printed. The next Submit doesn't print it again, and its lines and totals can no longer change. Both the form's Submit and the bulk loop roll back in full, not to a savepoint, so the callback runs.
+  - **The printer fails:** `on_submit` throws, and the submit rolls back. For Refused or Uncertain, the `after_rollback` callback writes the status, the failure's category and the reason onto the draft. For Offline, and for an invoice not tried, it writes only the category and the message: the invoice stays Pending.
+  - **The process is killed** between the print and the commit (a gunicorn or job timeout, a crash): no callback runs. The Redis marker is what's left, and the next Submit finds "printing began, no receipt on the invoice". The invoice becomes Uncertain, never printed again on a guess.
+  - The marker is cleared after the commit (`after_commit`). Redis outliving a few seconds is enough, as the marker only matters in that window.
+- **The printer being off is normal**, an info and not an error: "The fiscal printer is offline: the invoice was not submitted."
+  - The first Offline is remembered for a minute or two: that is how the rest of a bulk Submit fail at once (above).
+  - Frappe's bulk loop writes its own "Bulk action failed" Error Log for each invoice that fails. That can't be turned off without patching Frappe, so a bulk Submit with the printer off leaves one Error Log per invoice.
+- **One connection.** The printer takes one connection at a time, so every print takes one lock. A Submit that finds the printer busy waits a few seconds, then says so.
+- **The clock.** Before printing, check that the printer's clock agrees with the server's, as the invoice takes the receipt's date. A submit that runs past midnight between the two dates throws, and the next Submit uses the receipt's date.
+- **This app owns the rule and the state; a connector app talks to the printer.** posnet_connector (an app of its own, which depends on this one) implements the hook `fiscal_printer`. This app knows no printer. With no connector installed, a Pending invoice can't be submitted.
+- **Where the printer is.** The old finance program does the printing today, through InsERT's Menedżer Urządzeń Zewnętrznych. ERPNext reaches the printer by IP, as it runs on the same network.
+- **The hook** takes one invoice at a time, as plain data: the company (which says the printer), the lines (name, quantity, gross unit price, gross amount, VAT rate %, discount), the payments (Mode of Payment, amount), and the total. It answers with one of four outcomes, each with the exchange's log (the invoice's log field):
+  - **Printed**, with the receipt's number, its date and time, and the printer's unique number;
+  - **Offline**: it couldn't connect, so nothing was sent;
+  - **Refused**: nothing was printed, with the reason and its category: the connector's own check refused the invoice before sending (invalid invoice, no code), or the printer rejected the receipt and cancelled it (printer failed, its code and message);
+  - **Uncertain**: the connection was lost after the receipt began, and its outcome couldn't be read back.
+- **The receipt's payments are the invoice's advances** (decided). The shop's invoices aren't POS invoices and have no payments table: the money is on this app's Payment Entries, which the invoice takes as advances. Each allocated advance is a payment of the receipt, by its Payment Entry's Mode of Payment, which posnet_connector maps to the printer's payment type. So every Payment Entry the app books must carry the Mode of Payment the money came by.
+- **The hook is agreed first.** posnet_connector is built against it, so it can start as soon as its data is settled. Still to settle:
+  - its exact shape: the function's arguments and keys, the answer's, and how this app finds the connector (`frappe.get_hooks("fiscal_printer")`, the last app's);
+  - the outcome of the printer's clock disagreeing, and of the printer being busy (its lock held): probably Refused and Offline, both "printer failed".
+- **A dropped connection is retried; an unreachable printer isn't.**
+  - Before a receipt begins, a failed connection or an unanswered status query means Offline.
+  - Once a receipt has begun, the connector reconnects a few times within a minute and reads the outcome from the printer.
+  - Only if that fails is the invoice Uncertain. A person then settles it on the invoice (Mark as Printed with the receipt's number, or Back to Pending). It is never printed again on its own.
+- **Totals and names:**
+  - The receipt's gross total must equal the invoice's grand total to the grosz.
+  - The printer computes VAT per rate over the whole receipt, so its VAT may differ from ERPNext's by a grosz.
+  - Line names are the item's name, at most 40 characters, and stable: the printer refuses a name it sold before at another VAT rate.
+- **Tests** use a fake connector, so this app's tests never need a printer. They cover each path: a failure after the print, with the `after_rollback` callback; a killed process, with the marker; Offline in a bulk Submit.
+
 ## Desk
 
 The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNext has a Payments workspace already. Still to add, with their phases: a Number Card of the proforma transfers waiting for a person and a shortcut to the PKO Statement Imports (phase 2), and Credit Agricole Settings on the Providers card (Credit Agricole).
@@ -125,7 +214,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 ## Later
 
 - **The processors' payouts and commissions.** Przelewy24 pays the shop's balance out to PKO on request or monthly (its batches: `GET /api/v1/report/history?type=batch`, `GET /api/v1/report/batch/details`, with the `fee` of each transaction); Credit Agricole pays the day after, one transfer for every customer accepted. Each payout would move its orders' money from the processor's clearing account to PKO, book what the processor kept, and be reconciled with the payout on the statement, which phase 2 leaves out today. Until then people book the payouts by hand (an Internal Transfer from the clearing account to PKO). Each Payment Confirmation already keeps its transaction's fee (Przelewy24's `fee`), and the workspace's Processor Fees card adds them up, so the commission of a payout can be checked against them, but nothing books them yet.
-- **Advance invoice when paid** (faktura zaliczkowa). Polish VAT is due when an advance comes in (art. 19a ust. 8), so a payment booked before delivery may need a VAT invoice of the advance, and the final invoice then takes it. ERPNext has the parts (Advance Taxes and Charges on a Payment Entry, Company's `book_advance_payments_in_separate_party_account`), the accountant decides how. Or invoicing on payment, as conduit's Order Import does (`make_invoice`). KSeF decides how invoices are issued, and is `ksef_bridge`'s, not this app's (its phase 4).
+- **Advance invoice when paid** (faktura zaliczkowa). Polish VAT is due when an advance comes in (art. 19a ust. 8), so a payment booked before delivery may need a VAT invoice of the advance, and the final invoice then takes it. ERPNext has the parts (Advance Taxes and Charges on a Payment Entry, Company's `book_advance_payments_in_separate_party_account`), the accountant decides how. An order is invoiced once paid in full (Invoices once an order is paid in full), so this concerns only the payments that leave an order part-paid. Sending invoices to KSeF is `ksef_bridge`'s, not this app's (its phase 4).
 - **Refunds:** Przelewy24's status 3, Credit Agricole's withdrawals after S60, and transfers back to customers are left to people. Booking them waits until they are frequent: the shop has made no WooCommerce refund since 2025 (conduit's ROADMAP).
 - **Statements without a person:** PKO's API or a scheduled export instead of uploading files, once the import is trusted.
 - **Credit Agricole's push:** the bank can call the shop when a status changes (`applicationStatusModified`, or a POST answered `OK`) instead of being asked hourly. Needs a public endpoint and the bank's configuration; hourly is enough for now.
@@ -133,6 +222,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 ## Changes asked of woocommerce_conduit
 
 - **The gateway id on the Sales Order.** Conduit keeps the gateway's title in `woocommerce_payment_method`, and its id only when the title is too long. Titles are renamed, and two cheque titles name one gateway, so this app's map is keyed by id. A `woocommerce_payment_method_id` field (Data, read-only, no-copy, written on create and on every pull like the title) would let this app pick a gateway's Sales Orders from the database: the proforma on submit (phase 1a), the orders to check (phase 3), without reading the shop for it. Until it exists, the id is read from the WooCommerce order (`load_records` with `payment_method`). Conduit maps nothing itself: the map stays where it is used, here. Small, in conduit's `custom_fields.py` and `sync_sales_orders.py` (`get_payment_method`). With it, the map would also say which orders are this app's without reading the shop.
+- **No invoices from the Order Import while this app invoices.** conduit's WooCommerce Order Import makes and submits an order's invoice at payment (`make_invoice`), which would skip a consumer's receipt. Once a company's invoicing switch is on (Invoices once an order is paid in full), it must not invoice: either its sync is turned off, or it refuses to invoice while the switch is on (a soft check, as conduit doesn't depend on this app).
 
 ## Open questions
 
@@ -141,6 +231,9 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 - **Phase 1b's questions,** only if the native integration doesn't come:
   - **Credit Agricole's partner API.** Does the bank offer an API to create a "platforma kredytowa" application from an order (items, amount, customer's email, order id) and answer its `applicationId` link, as the panel does? Does `getApplicationsStatus` find such an application by the order id given? If yes, phase 1b uses it, and nothing of ERPNext has to be public. Ask the bank's account manager.
   - **Publishing the link page** (only without that API): ERPNext public as a whole, or only the link page's path through a reverse proxy or tunnel (phase 1b, Where the page lives)? Either way, its public host name is what the bank registers as a source URL.
+- **Fiscal receipts, for the accountant:**
+  - How soon after a sale (its payment) must the receipt be printed, when the printer is turned on only now and then? The daily report is due for each day with sales.
+  - Returns never go through the printer (decided): where is the register of returns kept, which lowers the printer's turnover?
 
 ## Not planned
 
