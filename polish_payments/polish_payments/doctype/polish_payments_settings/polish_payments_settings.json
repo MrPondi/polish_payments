@@ -6,6 +6,7 @@
  "engine": "InnoDB",
  "field_order": [
   "payment_method_map_section",
+  "add_payment_methods",
   "payment_method_map",
   "bank_transfers_section",
   "bank_transfer_mode_of_payment",
@@ -21,6 +22,11 @@
    "fieldtype": "Section Break",
    "label": "Payment Method Map",
    "description": "Each payment method of a shop and the Mode of Payment of its orders. Polish Payments handles exactly the Sales Orders whose payment method maps to a Mode of Payment picked below or in a provider's settings; the others are left alone."
+  },
+  {
+   "fieldname": "add_payment_methods",
+   "fieldtype": "Button",
+   "label": "Add Missing Payment Methods"
   },
   {
    "fieldname": "payment_method_map",
@@ -77,7 +83,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 12:00:00.000000",
+ "modified": "2026-12-13 10:30:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Polish Payments Settings",

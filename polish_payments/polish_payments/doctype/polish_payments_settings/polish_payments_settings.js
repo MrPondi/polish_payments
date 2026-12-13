@@ -9,12 +9,7 @@ frappe.ui.form.on("Polish Payments Settings", {
 		frm.set_query("bank_transfer_mode_of_payment", () => ({ filters: { enabled: 1 } }));
 	},
 
-	refresh(frm) {
-		frm.add_custom_button(__("Add Missing Payment Methods"), () =>
-			frm.trigger("add_payment_methods")
-		);
-	},
-
+	// The Add Missing Payment Methods button above the map
 	add_payment_methods(frm) {
 		frm.call({
 			doc: frm.doc,
