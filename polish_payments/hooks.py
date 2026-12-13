@@ -21,6 +21,8 @@ add_to_apps_screen = [
 
 # The Modes of Payment, the processors' clearing accounts, the settings' defaults and Selling Settings'
 # proformas, made when missing
+# The Modes of Payment first: Frappe saves the settings, whose defaults link to them, before after_install
+before_install = "polish_payments.install.before_install"
 after_install = "polish_payments.install.after_install"
 after_migrate = "polish_payments.install.after_migrate"
 

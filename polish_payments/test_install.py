@@ -1,7 +1,7 @@
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from polish_payments.install import enable_proformas, set_settings_defaults, set_up
+from polish_payments.install import before_install, enable_proformas, set_settings_defaults, set_up
 from polish_payments.payment_methods import (
 	BANK_TRANSFER,
 	PRZELEWY24,
@@ -10,6 +10,7 @@ from polish_payments.payment_methods import (
 	make_clearing_accounts,
 	make_modes_of_payment,
 )
+from polish_payments.processors import PROCESSORS
 from polish_payments.tests.fixtures import ABBR, COMPANY, make_server
 
 
@@ -24,6 +25,19 @@ class TestModesOfPayment(IntegrationTestCase):
 				self.assertEqual(
 					frappe.db.get_value("Mode of Payment", name, ["type", "enabled"]), ("Bank", 1)
 				)
+
+	def test_they_are_made_before_the_settings_are_first_saved(self):
+		# A fresh site has none, and Frappe saves each settings doctype with its defaults, which link to them,
+		# before after_install
+		for name in (BANK_TRANSFER, PRZELEWY24):
+			frappe.db.delete("Mode of Payment Account", {"parent": name})
+			frappe.db.delete("Mode of Payment", name)
+		singles = (SETTINGS, *(processor.settings_doctype for processor in PROCESSORS))
+		self.assertTrue(any(frappe.new_doc(doctype).get_invalid_links()[0] for doctype in singles))
+		before_install()
+		for doctype in singles:
+			with self.subTest(doctype=doctype):
+				self.assertEqual(frappe.new_doc(doctype).get_invalid_links(), ([], []))
 
 	def test_one_a_person_changed_is_kept(self):
 		make_modes_of_payment()

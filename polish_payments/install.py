@@ -5,6 +5,14 @@ from polish_payments.processors import PROCESSORS
 from polish_payments.proforma_print import PRINT_FORMAT
 
 
+def before_install():
+	"""
+	The Modes of Payment, before Frappe saves each settings doctype with its defaults (`init_singles`), which
+	link to them: a fresh site has none, and the save would fail on the link
+	"""
+	make_modes_of_payment()
+
+
 def after_install():
 	set_up()
 
