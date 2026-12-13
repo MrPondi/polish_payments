@@ -7,7 +7,9 @@ is submitted, and conduit writes the status so when the shop's order leaves `on-
 can't be invoiced, so a paid one gets its invoice once conduit releases it. The job, under the order's lock,
 checks everything again, and makes the invoice only for an order a Payment Confirmation booked.
 
-Until the fiscal printer's switch is built, every invoice is submitted at once (ROADMAP.md, The switch off).
+An invoice is submitted at once, but for a consumer's (no buyer's NIP) while Polish Payments Settings' switch
+"Consumer Invoices as Drafts, Printed on Submit" is on: it is kept as a draft, for staff to submit with the
+fiscal printer on.
 """
 
 import frappe
@@ -18,6 +20,7 @@ from woocommerce_conduit.tasks.order_status import get_order_invoices
 from woocommerce_conduit.tasks.sync import without_item_price_writes
 
 from polish_payments.booking import get_amount_owed, order_lock
+from polish_payments.sales_invoice import needs_receipt
 
 # A Sales Order ERPNext doesn't invoice (On Hold, Closed), or that is invoiced and delivered (Completed)
 UNINVOICEABLE_STATUSES = ("On Hold", "Closed", "Completed")
@@ -47,9 +50,10 @@ def enqueue_invoice(doc, method=None) -> None:
 
 def make_invoice(sales_order: str) -> str | None:
 	"""
-	Background job: the Sales Invoice of a Sales Order a booking of the app's paid in full, made and submitted.
-	Its name, or None when none was made. One that fails is rolled back, logged and commented on the Sales
-	Order, for a person to make from it: it isn't tried again until the Sales Order changes.
+	Background job: the Sales Invoice of a Sales Order a booking of the app's paid in full, made and submitted
+	(or kept as a draft, `create_invoice`). Its name, or None when none was made. One that fails is rolled
+	back, logged and commented on the Sales Order, for a person to make from it: it isn't tried again until the
+	Sales Order changes.
 	"""
 	savepoint = "polish_payments_invoice"
 	frappe.db.savepoint(savepoint)
@@ -116,9 +120,10 @@ def is_paid_by_app(sales_order: str) -> bool:
 
 def create_invoice(sales_order):
 	"""
-	A submitted Sales Invoice of all the Sales Order's lines, taking the Payment Entries allocated to it, dated
-	now. Delivering is a separate step, with its own Delivery Note. The lines' rates are what the customer
-	paid, so ERPNext mustn't write them over the Items' prices, which conduit would send to the shop.
+	A Sales Invoice of all the Sales Order's lines, taking the Payment Entries allocated to it, submitted and
+	dated now, or a draft when it is a consumer's while the switch is on (`needs_receipt`). Delivering is a
+	separate step, with its own Delivery Note. The lines' rates are what the customer paid, so ERPNext mustn't
+	write them over the Items' prices, which conduit would send to the shop.
 	"""
 	invoice = make_sales_invoice(sales_order.name, ignore_permissions=True)
 	invoice.update_stock = 0
@@ -128,5 +133,6 @@ def create_invoice(sales_order):
 	invoice.flags.ignore_permissions = True
 	with without_item_price_writes():
 		invoice.insert()
-		invoice.submit()
+		if not needs_receipt(invoice):
+			invoice.submit()
 	return invoice

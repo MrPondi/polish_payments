@@ -14,7 +14,9 @@
   "column_break_bank",
   "email_customers",
   "checks_section",
-  "lookback_days"
+  "lookback_days",
+  "invoices_section",
+  "consumer_invoices_as_drafts"
  ],
  "fields": [
   {
@@ -77,13 +79,26 @@
    "default": "60",
    "non_negative": 1,
    "description": "How many days after its date an unpaid Sales Order is still checked"
+  },
+  {
+   "fieldname": "invoices_section",
+   "fieldtype": "Section Break",
+   "label": "Invoices",
+   "description": "Polish Payments invoices each Sales Order a payment it booked pays in full."
+  },
+  {
+   "fieldname": "consumer_invoices_as_drafts",
+   "fieldtype": "Check",
+   "label": "Consumer Invoices as Drafts, Printed on Submit",
+   "default": "0",
+   "description": "Keep the invoice of a buyer without a NIP as a draft, for staff to submit with the fiscal printer on: submitting prints its fiscal receipt first. Off, every invoice is submitted at once and nothing prints. Turn it on before KSeF's Send to KSeF, and off after it."
   }
  ],
  "grid_page_length": 50,
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-13 10:30:00.000000",
+ "modified": "2026-12-13 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Polish Payments Settings",

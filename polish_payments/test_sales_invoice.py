@@ -1,8 +1,12 @@
+from unittest.mock import patch
+
 import frappe
 from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
+from polish_payments.payment_methods import SETTINGS
+from polish_payments.sales_invoice import needs_receipt
 from polish_payments.tests.fixtures import make_fiscal_year, make_sales_order
 
 DRAFTED_ON = add_days(today(), -3)
@@ -51,3 +55,66 @@ class TestDatedWhenSubmitted(IntegrationTestCase):
 		finally:
 			frappe.flags.woocommerce_order_import = False
 		self.assertEqual(getdate(invoice.posting_date), getdate(DRAFTED_ON))
+
+
+class TestConsumerInvoiceSwitch(IntegrationTestCase):
+	def setUp(self):
+		frappe.db.savepoint("consumer_invoice_switch")
+		self.addCleanup(frappe.db.rollback, save_point="consumer_invoice_switch")
+		make_fiscal_year(today())
+		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+
+	def make_draft(self, tax_id=None):
+		sales_order = make_sales_order(woocommerce_id=None)
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", tax_id)
+		invoice = make_sales_invoice(sales_order.name)
+		invoice.insert()
+		return invoice
+
+	def test_a_consumers_invoice_isnt_submitted_without_its_receipt(self):
+		invoice = self.make_draft()
+		self.assertTrue(needs_receipt(invoice))
+		with self.assertRaisesRegex(frappe.ValidationError, "no fiscal printer app is installed"):
+			invoice.submit()
+		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "docstatus"), 0)
+
+	def test_with_a_printer_app_it_still_isnt_submitted_until_printing_is_built(self):
+		invoice = self.make_draft()
+		get_hooks = frappe.get_hooks
+
+		def with_printer(hook=None, *args, **kwargs):
+			if hook == "fiscal_printer":
+				return ["posnet_connector.receipt.print_receipt"]
+			return get_hooks(hook, *args, **kwargs)
+
+		with patch.object(frappe, "get_hooks", side_effect=with_printer):
+			with self.assertRaisesRegex(frappe.ValidationError, "can't print yet"):
+				invoice.submit()
+
+	def test_a_companys_invoice_is_submitted(self):
+		invoice = self.make_draft(tax_id="PL5260250995")
+		self.assertFalse(needs_receipt(invoice))
+		invoice.submit()
+		self.assertEqual(invoice.docstatus, 1)
+
+	def test_with_the_switch_off_a_consumers_invoice_is_submitted(self):
+		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 0)
+		invoice = self.make_draft()
+		invoice.submit()
+		self.assertEqual(invoice.docstatus, 1)
+
+	def test_returns_imports_and_invoices_needing_no_receipt_are_left_alone(self):
+		invoice = self.make_draft()
+		invoice.is_return = 1
+		self.assertFalse(needs_receipt(invoice))
+		invoice.is_return = 0
+		# conduit's Order Import marks the invoices of orders another program invoiced
+		invoice.fiscal_status = "Not Required"
+		self.assertFalse(needs_receipt(invoice))
+		invoice.fiscal_status = None
+		frappe.flags.woocommerce_order_import = True
+		try:
+			self.assertFalse(needs_receipt(invoice))
+		finally:
+			frappe.flags.woocommerce_order_import = False
+		self.assertTrue(needs_receipt(invoice))

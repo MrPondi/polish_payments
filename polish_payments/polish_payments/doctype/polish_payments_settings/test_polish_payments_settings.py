@@ -79,3 +79,31 @@ class TestPolishPaymentsSettings(IntegrationTestCase):
 		):
 			result = self.settings.get_missing_payment_method_rows()
 		self.assertIn(f"{SERVER}: WooCommerce returned 401", result["errors"])
+
+	def test_the_switch_goes_off_only_after_send_to_ksef(self):
+		path = (
+			"polish_payments.polish_payments.doctype.polish_payments_settings."
+			"polish_payments_settings.get_companies_sending_to_ksef"
+		)
+
+		def save_switch(on):
+			# A fresh document each time, as a save that failed keeps its new timestamp
+			settings = frappe.get_doc(SETTINGS)
+			settings.consumer_invoices_as_drafts = on
+			settings.save()
+
+		with patch(path, return_value=["Prestige Garden"]):
+			with self.assertRaisesRegex(frappe.ValidationError, "Send to KSeF is on for"):
+				save_switch(0)
+			# On, it may stay on whatever KSeF does
+			save_switch(1)
+		with patch(path, return_value=[]):
+			save_switch(0)
+
+	def test_without_ksef_bridges_switch_no_company_sends_to_ksef(self):
+		from polish_payments.polish_payments.doctype.polish_payments_settings.polish_payments_settings import (
+			get_companies_sending_to_ksef,
+		)
+
+		with patch.object(frappe.db, "table_exists", return_value=False):
+			self.assertEqual(get_companies_sending_to_ksef(), [])

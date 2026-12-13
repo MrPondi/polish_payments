@@ -27,6 +27,7 @@ class PolishPaymentsSettings(Document):
 		)
 
 		bank_transfer_mode_of_payment: DF.Link | None
+		consumer_invoices_as_drafts: DF.Check
 		email_customers: DF.Check
 		lookback_days: DF.Int
 		make_proformas: DF.Check
@@ -36,6 +37,24 @@ class PolishPaymentsSettings(Document):
 	def validate(self):
 		self.validate_payment_method_map()
 		validate_mode_of_payment_not_picked(self.doctype, self.bank_transfer_mode_of_payment)
+		self.validate_switch_after_ksef()
+
+	def validate_switch_after_ksef(self):
+		"""
+		The switch goes off only after ksef_bridge's Send to KSeF is off for every company, so no consumer
+		invoice is sent to KSeF without its receipt
+		"""
+		if self.consumer_invoices_as_drafts:
+			return
+		if companies := get_companies_sending_to_ksef():
+			frappe.throw(
+				_(
+					"{0} can't be off while KSeF's Send to KSeF is on for {1}: consumer invoices would be sent without their fiscal receipt. Turn Send to KSeF off first."
+				).format(
+					frappe.bold(_("Consumer Invoices as Drafts, Printed on Submit")),
+					", ".join(frappe.bold(company) for company in companies),
+				)
+			)
 
 	def validate_payment_method_map(self):
 		"""
@@ -98,3 +117,15 @@ class PolishPaymentsSettings(Document):
 		for processor in PROCESSORS:
 			suggested.update(dict.fromkeys(processor.gateways, processor.get_mode_of_payment()))
 		return {gateway: mode for gateway, mode in suggested.items() if mode}
+
+
+def get_companies_sending_to_ksef() -> list[str]:
+	"""
+	The companies whose KSeF Connection has ksef_bridge's Send to KSeF on, read softly: this app doesn't
+	depend on ksef_bridge, which may not be installed or may not have the switch yet
+	"""
+	if not frappe.db.table_exists("KSeF Connection"):
+		return []
+	if not frappe.get_meta("KSeF Connection").has_field("send_to_ksef"):
+		return []
+	return frappe.get_all("KSeF Connection", filters={"send_to_ksef": 1}, pluck="company", order_by="company")
