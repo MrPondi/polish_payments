@@ -2,6 +2,7 @@ import frappe
 from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 from woocommerce_conduit.tasks.taxes import get_vat_rows
 
+from polish_payments.custom_fields import make_custom_fields
 from polish_payments.payment_methods import SETTINGS, make_clearing_accounts, make_modes_of_payment
 from polish_payments.processors import PROCESSORS
 from polish_payments.proforma_print import PRINT_FORMAT
@@ -35,13 +36,15 @@ def after_migrate():
 
 def set_up() -> None:
 	"""
-	What the app needs, made when missing and never changed once a person has set it: the Modes of Payment,
+	What the app needs, made when missing and never changed once a person has set it: its custom fields (set
+	again as custom_fields.py says), the Modes of Payment,
 	the settings' defaults (which preset each settings page's Mode of Payment to the one made), the processors'
 	clearing accounts, and ERPNext's Proforma Invoice. Then what the shop's invoices need, set again on every
 	migrate, as the app depends on it: totals in grosze, VAT included in the shop's prices, and invoices that
 	take their orders' advances. And amounts written as Polish documents write them, unless a person chose
 	another format.
 	"""
+	make_custom_fields()
 	make_modes_of_payment()
 	for doctype in (SETTINGS, *(processor.settings_doctype for processor in PROCESSORS)):
 		set_settings_defaults(doctype)

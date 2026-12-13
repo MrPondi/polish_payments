@@ -5,6 +5,7 @@ from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
+from polish_payments.custom_fields import NOT_REQUIRED, PENDING, PRINTED
 from polish_payments.payment_methods import SETTINGS
 from polish_payments.sales_invoice import needs_receipt
 from polish_payments.tests.fixtures import make_fiscal_year, make_sales_order
@@ -118,3 +119,54 @@ class TestConsumerInvoiceSwitch(IntegrationTestCase):
 		finally:
 			frappe.flags.woocommerce_order_import = False
 		self.assertTrue(needs_receipt(invoice))
+
+
+class TestFiscalStatus(IntegrationTestCase):
+	def setUp(self):
+		frappe.db.savepoint("fiscal_status")
+		self.addCleanup(frappe.db.rollback, save_point="fiscal_status")
+		make_fiscal_year(today())
+		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+
+	def make_draft(self, tax_id=None):
+		sales_order = make_sales_order(woocommerce_id=None)
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", tax_id)
+		invoice = make_sales_invoice(sales_order.name)
+		invoice.insert()
+		return invoice
+
+	def test_a_consumers_draft_is_pending_while_the_switch_is_on(self):
+		invoice = self.make_draft()
+		self.assertEqual(invoice.fiscal_status, PENDING)
+		# Turned off, it isn't any more, and is submitted needing none
+		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 0)
+		invoice.save()
+		self.assertFalse(invoice.fiscal_status)
+		invoice.submit()
+		self.assertEqual(invoice.fiscal_status, NOT_REQUIRED)
+
+	def test_a_companys_invoice_is_submitted_needing_no_receipt(self):
+		invoice = self.make_draft(tax_id="PL5260250995")
+		self.assertFalse(invoice.fiscal_status)
+		invoice.submit()
+		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "fiscal_status"), NOT_REQUIRED)
+
+	def test_not_required_set_before_is_kept(self):
+		# As conduit's Order Import marks the invoices of the orders another program invoiced
+		sales_order = make_sales_order(woocommerce_id=None)
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", None)
+		invoice = make_sales_invoice(sales_order.name)
+		invoice.fiscal_status = NOT_REQUIRED
+		invoice.insert()
+		self.assertEqual(invoice.fiscal_status, NOT_REQUIRED)
+		invoice.submit()
+		self.assertEqual(invoice.docstatus, 1)
+
+	def test_a_copy_starts_without_a_receipt(self):
+		invoice = self.make_draft()
+		invoice.db_set({"fiscal_status": PRINTED, "fiscal_receipt_no": "123"})
+		# As the form's Duplicate and an amendment copy it
+		copy = frappe.copy_doc(frappe.get_doc("Sales Invoice", invoice.name), ignore_no_copy=False)
+		self.assertFalse(copy.fiscal_receipt_no)
+		copy.insert()
+		self.assertEqual(copy.fiscal_status, PENDING)

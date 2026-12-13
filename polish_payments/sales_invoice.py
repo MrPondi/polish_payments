@@ -9,6 +9,7 @@ from erpnext.accounts.party import get_due_date
 from frappe import _
 from frappe.utils import cint, cstr, getdate, now_datetime
 
+from polish_payments.custom_fields import NOT_REQUIRED, PENDING
 from polish_payments.payment_methods import SETTINGS
 
 
@@ -49,8 +50,6 @@ def is_due_before(doc, posting_date) -> bool:
 
 # Polish Payments Settings' switch: "Consumer Invoices as Drafts, Printed on Submit"
 CONSUMER_INVOICES_AS_DRAFTS = "consumer_invoices_as_drafts"
-# A fiscal_status that says the invoice needs no receipt, which conduit's Order Import sets on its invoices
-NOT_REQUIRED = "Not Required"
 
 
 def consumer_invoices_as_drafts() -> bool:
@@ -70,6 +69,26 @@ def needs_receipt(invoice) -> bool:
 		and invoice.get("fiscal_status") != NOT_REQUIRED
 		and not frappe.flags.woocommerce_order_import
 	)
+
+
+def set_fiscal_status(doc, method=None) -> None:
+	"""
+	Sales Invoice validate: Pending for a draft that needs its receipt, nothing for another draft, and Not
+	Required for one submitted without (the buyer has a NIP, a return, or the switch is off). A status the
+	printing set (Printed, Uncertain, Failed), or Not Required set before (conduit's Order Import marks its
+	invoices so), is kept.
+	"""
+	if doc.get("fiscal_status") not in (None, "", PENDING) or getattr(doc, "_action", None) not in (
+		"save",
+		"submit",
+	):
+		return
+	if needs_receipt(doc):
+		doc.fiscal_status = PENDING
+	elif doc._action == "submit":
+		doc.fiscal_status = NOT_REQUIRED
+	else:
+		doc.fiscal_status = None
 
 
 def refuse_consumer_invoice_without_receipt(doc, method=None) -> None:

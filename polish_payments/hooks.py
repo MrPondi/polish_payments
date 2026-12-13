@@ -46,6 +46,8 @@ doc_events = {
 	"Sales Invoice": {
 		# Every invoice is dated when it is submitted
 		"before_validate": "polish_payments.sales_invoice.date_when_submitted",
+		# Its fiscal status: Pending while a consumer's waits for its receipt, Not Required once submitted without
+		"validate": "polish_payments.sales_invoice.set_fiscal_status",
 		# While the switch is on, a consumer's invoice is submitted only with its fiscal receipt
 		"before_submit": "polish_payments.sales_invoice.refuse_consumer_invoice_without_receipt",
 	},

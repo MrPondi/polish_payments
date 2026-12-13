@@ -164,7 +164,7 @@ Built (CLAUDE.md, Invoices): the job that invoices a Sales Order a Przelewy24 bo
 
   This one refuses to be turned off while ksef_bridge's is on for any company, and ksef_bridge's refuses to be turned on for a company while this one is off. Each checks the other softly, when it is installed: neither app depends on the other.
 - **A payment never reaches the printer.** While the switch is on, the app's own jobs never submit a consumer invoice: only staff's Submit prints. So a printer that is off makes no errors pile up through the day.
-- **Built, but the printing** (CLAUDE.md, Invoices): the checkbox (`consumer_invoices_as_drafts`), its refusal to go off while a KSeF Connection's `send_to_ksef` is ticked (read softly: ksef_bridge hasn't that field yet, and must check `consumer_invoices_as_drafts` on Polish Payments Settings the same way), the job keeping a consumer's invoice as a draft, and a `before_submit` that refuses to submit one. Until Fiscal receipts below is built, that refusal is all Submit does with a consumer invoice while the switch is on: it says no `fiscal_printer` app is installed, or that the app can't print yet. Printing replaces the second message.
+- **Built, but the printing** (CLAUDE.md, Invoices): the checkbox (`consumer_invoices_as_drafts`), its refusal to go off while a KSeF Connection's `send_to_ksef` is ticked (read softly: ksef_bridge's phase 4 plans that field, by that name, and checks `consumer_invoices_as_drafts` on Polish Payments Settings the same way), the job keeping a consumer's invoice as a draft, and a `before_submit` that refuses to submit one. Until Fiscal receipts below is built, that refusal is all Submit does with a consumer invoice while the switch is on: it says no `fiscal_printer` app is installed, or that the app can't print yet. Printing replaces the second message.
 
 ### Fiscal receipts
 
@@ -184,7 +184,7 @@ Built (CLAUDE.md, Invoices): the job that invoices a Sales Order a Przelewy24 bo
     1. **The invoice is invalid**, found by the connector's own checks before anything is sent (the lines don't add up to the total, a VAT rate without a slot, a Mode of Payment without a type). It concerns that invoice alone: the run carries on.
     2. **The printer failed**: Offline, Uncertain, or the printer's own error. It stops the rest of the run.
     3. **Not tried**, as an earlier invoice of the run failed at the printer (2). Nothing was sent.
-- **The Sales Invoice is the only record** (decided): its fiscal state is on the invoice itself, in no other doctype, as the invoice may not properly exist without its receipt. The fields are custom fields in `custom_fields.py`, read-only and no-copy:
+- **The Sales Invoice is the only record** (decided; the fields built, with Pending and Not Required set, CLAUDE.md, Invoices): its fiscal state is on the invoice itself, in no other doctype, as the invoice may not properly exist without its receipt. The fields are custom fields in `custom_fields.py`, read-only and no-copy:
   - `fiscal_status`: Not Required (the buyer has a NIP, a return, or submitted with the switch off), Pending, Printed, Uncertain or Failed;
   - the receipt's number, the printer's unique number, when it was printed, and the last message, including the printer's error;
   - the last failure's category (invalid invoice, printer failed, not tried), which posnet_connector's banner shows;
@@ -263,7 +263,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 ## Changes asked of woocommerce_conduit
 
 - **The gateway id on the Sales Order** (built in conduit, not yet released: remove this entry once it is). Conduit keeps the gateway's id in `woocommerce_payment_method_id`, written on create and on every pull, as its title is renamed and two cheque titles name one gateway. This app reads it already where the field exists (`payment_methods.get_stored_gateway`), and the shop otherwise (CLAUDE.md, Reading the shop): the proforma job then reads nothing from the shop, and the hourly check only the orders it asks a processor about. Conduit maps nothing itself: the map stays where it is used, here.
-- **The Order Import's invoices marked as needing no receipt** (built in conduit, not yet released: then remove this entry). Its invoices are the old program's orders, for lookup, so it keeps invoicing whatever the switch, and sets `fiscal_status` Not Required (and ksef_bridge's `ksef_status` Skipped) on them when the field exists (`IMPORTED_INVOICE_MARKERS`). This app's `needs_receipt` leaves them out; the field itself comes with Fiscal receipts.
+- **The Order Import's invoices marked as needing no receipt** (built in conduit, not yet released: then remove this entry). Its invoices are the old program's orders, for lookup, so it keeps invoicing whatever the switch, and sets `fiscal_status` Not Required (and ksef_bridge's `ksef_status` Skipped) on them when the field exists (`IMPORTED_INVOICE_MARKERS`). This app's `needs_receipt` leaves them out, and its `set_fiscal_status` keeps the mark.
 
 ## Open questions
 
