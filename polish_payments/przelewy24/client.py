@@ -145,7 +145,7 @@ class Przelewy24Client:
 				self.base_url + path, extensions={REFERENCE: (reference_doctype, reference_name)}
 			)
 		except httpx.HTTPError as error:
-			raise Przelewy24Error(_("Przelewy24 couldn't be reached: {0}").format(error)) from error
+			raise Przelewy24Error(_("Przelewy24 couldn't be reached: {0}").format(str(error))) from error
 
 
 class Przelewy24Transport(httpx.BaseTransport):
