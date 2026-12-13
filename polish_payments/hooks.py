@@ -37,6 +37,13 @@ doc_events = {
 	"Sales Order": {
 		# A bank transfer order's proforma, made by a job after commit
 		"on_submit": "polish_payments.tasks.proformas.enqueue_proforma",
+		# Its invoice once paid in full, made by a job after commit: ERPNext writes `advance_paid`, and conduit
+		# the status when it releases an order On Hold, with db_set, which runs on_change
+		"on_change": "polish_payments.tasks.invoices.enqueue_invoice",
+	},
+	"Sales Invoice": {
+		# Every invoice is dated when it is submitted
+		"before_validate": "polish_payments.sales_invoice.date_when_submitted",
 	},
 }
 
