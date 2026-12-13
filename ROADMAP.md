@@ -259,6 +259,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 - **Refunds:** Przelewy24's status 3, Credit Agricole's withdrawals after S60, and transfers back to customers are left to people. Booking them waits until they are frequent: the shop has made no WooCommerce refund since 2025 (conduit's ROADMAP).
 - **Statements without a person:** PKO's API or a scheduled export instead of uploading files, once the import is trusted.
 - **Credit Agricole's push:** the bank can call the shop when a status changes (`applicationStatusModified`, or a POST answered `OK`) instead of being asked hourly. Needs a public endpoint and the bank's configuration; hourly is enough for now.
+- **One retry rule with conduit.** `retries.get_retry_delay` is a copy of conduit's (`woocommerce/woocommerce_api.py`), for httpx's errors, as conduit stays on `requests` (its `woocommerce` library is built on it). Change them together; if conduit's client ever moves to httpx, this app imports conduit's again and drops its copy.
 
 ## Changes asked of woocommerce_conduit
 

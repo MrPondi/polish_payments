@@ -21,7 +21,7 @@ import os
 from uuid import uuid4
 
 import frappe
-import requests
+import httpx
 from frappe import _dict
 
 from polish_payments.processors import WAITING
@@ -79,14 +79,14 @@ def sign(fields: dict, crc: str) -> str:
 	return hashlib.sha384(text.encode()).hexdigest()
 
 
-def register_transaction(session_id: str, crc: str) -> requests.Response:
+def register_transaction(session_id: str, crc: str) -> httpx.Response:
 	"""
 	Register a transaction in the sandbox, as the shop's plugin does at checkout. Only the sandbox: the app never
 	registers one.
 	"""
 	merchant_id, pos_id, report_key = sandbox_credentials()
 	fields = {"sessionId": session_id, "merchantId": int(merchant_id), "amount": AMOUNT, "currency": "PLN"}
-	return requests.post(
+	return httpx.post(
 		SANDBOX_URL + "transaction/register",
 		auth=(pos_id, report_key),
 		json={
@@ -143,7 +143,7 @@ class TestPrzelewy24SandboxTransaction(LiveTestCase):
 		cls.addClassCleanup(forget_client)
 		cls.session_id = new_session_id()
 		response = register_transaction(cls.session_id, cls.crc)
-		if not response.ok:
+		if not response.is_success:
 			raise AssertionError(
 				f"The sandbox didn't register a transaction ({response.status_code}): {response.text[:500]}"
 			)
@@ -154,7 +154,7 @@ class TestPrzelewy24SandboxTransaction(LiveTestCase):
 
 	def test_a_registration_signed_with_another_key_is_refused(self):
 		response = register_transaction(new_session_id(), f"{self.crc}-wrong")
-		self.assertFalse(response.ok, response.text[:500])
+		self.assertFalse(response.is_success, response.text[:500])
 
 	def test_the_client_reads_the_registered_transaction(self):
 		transaction = get_client().get_transaction_by_session_id(self.session_id)
