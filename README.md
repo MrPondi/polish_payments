@@ -4,7 +4,7 @@ Finds out which Sales Orders have been paid, by asking the Polish payment proces
 
 The Sales Orders are those of WooCommerce orders, which [woocommerce_conduit](https://github.com/MrPondi/woocommerce_conduit) brings into ERPNext. The shop's own plugins and staff charge the customers; this app only finds out what was paid, and books it.
 
-> **Status:** planned, not built yet. [ROADMAP.md](ROADMAP.md) is the implementation plan.
+> **Status:** Przelewy24 is built, and waits for its credentials. Proformas for bank transfer orders are built. The PKO statements and Credit Agricole are still to come: [ROADMAP.md](ROADMAP.md) is the plan.
 
 ### What it does
 
@@ -16,13 +16,13 @@ Each payment method of the shop is mapped to how its payments are confirmed:
 | **Przelewy24** | – | Przelewy24's API: the payment is done | A Payment Entry from the customer into a Przelewy24 clearing account |
 | **Credit Agricole Raty 0%** | – (the customer fills in the bank's form at checkout, through the shop's Credit Agricole integration) | Credit Agricole's API: the loan agreement is signed and approved | A Payment Entry from the customer, for the financed amount, into a Credit Agricole clearing account |
 
-The processors are checked every hour, and from the Sales Order's **Check Payment** button. Their word is trusted: nothing waits for their money to reach the bank. Moving it from the clearing accounts to PKO, and the commissions they keep, come later.
+The processors are checked every hour, and on demand from the **Check Payments** button of their settings, for every order or for one Sales Order. Their word is trusted: nothing waits for their money to reach the bank. Moving it from the clearing accounts to PKO, and the commissions they keep, come later.
 
 From a bank statement, only **proforma transfers** are read: deposits whose title has a proforma's number, typed however the customer typed it. Everything else on the statement is left to people.
 
 A Payment Entry is an advance against the Sales Order, dated when the money moved, with its transaction's id as the Reference No. Before booking, the app looks for a Payment Entry with that id, and books nothing if there is one. So a payment booked by hand with Przelewy24's or Credit Agricole's id is passed over. PKO shows its transaction ids only in the MT940 file, so a transfer you book by hand, say to close a month before the statement comes, is recognised by its proforma's Sales Order: a Payment Entry on the PKO account for the same amount, which the import reconciles with the statement instead of booking the transfer again, writing the transaction id into it (a comment on it keeps what its Reference No was before). Running an import again, or importing an overlapping statement, books only what is missing. A Sales Order already paid, by a person or by a WooCommerce Order Import, is never booked again either. A payment that doesn't add up (another amount, a returned transaction, an order without its processor's reference) isn't booked: it waits for a person.
 
-The proforma is ERPNext 16's own Proforma Invoice, printed with this app's Polish print format. It asks for payment; it is not a VAT invoice.
+The proforma is ERPNext 16's own Proforma Invoice, printed with this app's Polish print format ("Faktura proforma": the seller's NIP, the lines with their VAT, the PKO account number, and the proforma's number to write in the transfer's title). It is made by itself when a bank transfer order's Sales Order is submitted, once per order; make another from the Sales Order's own button. It asks for payment; it is not a VAT invoice. The workspace counts the bank transfers still unpaid a week after their proforma.
 
 #### Financing
 
@@ -44,11 +44,11 @@ Then:
 
 - The app makes its Modes of Payment (Przelewy24, Przelew bankowy) and, for the company of each WooCommerce Server, the Przelewy24 clearing account (an account of type Bank under Bank Accounts, "Przelewy24 - …"), set as that Mode of Payment's account. Polish Payments Settings and each provider's settings say which Mode of Payment is theirs, preset to those made; pick another if you like.
 - In Polish Payments Settings' Payment Method Map, **Add Missing Payment Methods** reads the shop's payment methods through woocommerce_conduit; give each its Mode of Payment: bank transfer and cash on delivery Przelew bankowy, Przelewy24 Przelewy24. A payment method without one is left alone.
-- The app ticks Enable Proforma Invoice in Selling Settings; pick the email template proformas go out with there.
+- The app ticks Enable Proforma Invoice in Selling Settings and sets Faktura proforma as the default proforma print format; pick the email template proformas go out with there. Turn proformas off with Make Proformas in Polish Payments Settings.
 - Proformas are made but not emailed until you tick Email Customers in Polish Payments Settings. Tick it once the site has a working outgoing Email Account.
-- Give the company its PKO Bank Account (the proforma prints its number; statements are imported into it), and upload statements as PKO Statement Imports.
-- Przelewy24 Settings and Credit Agricole Settings are under Providers on the Payments workspace.
-- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel.
+- Give the company its PKO Bank Account, as the company's default (the proforma prints its number; statements are imported into it), its NIP (Tax ID) and an Address (the proforma prints both), and upload statements as PKO Statement Imports. For amounts printed the Polish way (`6 699,00 zł`), set the number format `# ###,##` in System Settings and tick Show Currency Symbol on Right Side on the PLN Currency.
+- Przelewy24 Settings (and Credit Agricole Settings, once built) are under Providers on the Polish Payments workspace.
+- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel, and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour; to check now, use **Check Payments** on Przelewy24 Settings, empty for every order or with one Sales Order to see what Przelewy24 says about it. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace.
 - Fill in Credit Agricole Settings: the shop's id with the bank (PSP…), the password agreed with it, and which id the bank knows orders by (the WooCommerce ID, as the shop's integration sends it). Map the shop's Credit Agricole payment method to its Mode of Payment, Credit Agricole Raty, in the Payment Method Map.
 
 ### Contributing

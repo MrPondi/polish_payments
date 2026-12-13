@@ -1,0 +1,312 @@
+from unittest.mock import patch
+
+import frappe
+from erpnext.selling.doctype.proforma_invoice.proforma_invoice import ProformaInvoice
+from frappe import _dict
+from frappe.tests import IntegrationTestCase
+from frappe.utils import add_days, today
+
+from polish_payments.install import set_up
+from polish_payments.payment_methods import BANK_TRANSFER, PRZELEWY24, SETTINGS, get_bank_group
+from polish_payments.proforma_print import PRINT_FORMAT, fmt, format_iban, get_proforma_details
+from polish_payments.tasks import check_payments, proformas
+from polish_payments.tests.fixtures import (
+	COMPANY,
+	CONTACT_EMAIL,
+	SERVER,
+	make_fiscal_year,
+	make_sales_order,
+	make_server,
+)
+
+ORDER_DATE = add_days(today(), -1)
+IBAN = "PL61109010140000071219812874"
+
+
+class ProformaCase(IntegrationTestCase):
+	@classmethod
+	def setUpClass(cls):
+		super().setUpClass()
+		make_server()
+		make_fiscal_year(ORDER_DATE)
+		set_up()
+
+	def setUp(self):
+		frappe.db.savepoint("proformas_test")
+		self.addCleanup(frappe.db.rollback, save_point="proformas_test")
+		settings = frappe.get_doc(SETTINGS)
+		settings.payment_method_map = []
+		settings.append(
+			"payment_method_map",
+			{"woocommerce_server": SERVER, "payment_method": "bacs", "mode_of_payment": BANK_TRANSFER},
+		)
+		settings.append(
+			"payment_method_map",
+			{"woocommerce_server": SERVER, "payment_method": "przelewy24", "mode_of_payment": PRZELEWY24},
+		)
+		settings.make_proformas = 1
+		settings.email_customers = 0
+		settings.save()
+
+		# The shop's orders by id, read through conduit
+		self.wc_orders = {}
+		self.patch(
+			check_payments,
+			"load_orders",
+			side_effect=lambda server, ids, meta_keys: {
+				str(i): self.wc_orders[str(i)] for i in ids if str(i) in self.wc_orders
+			},
+		)
+		# No PDF is rendered (wkhtmltopdf reaches for the site's host) and no file is written, nothing is
+		# emailed or enqueued, and no Error Log outlives the rollback
+		self.patch(ProformaInvoice, "generate_and_attach_pdf")
+		self.send = self.patch(proformas, "send_proforma_email")
+		self.enqueue = self.patch(proformas.frappe, "enqueue")
+		self.patch(frappe, "log_error")
+		self.email_queue = frappe.db.count("Email Queue")
+		self.addCleanup(lambda: self.assertEqual(frappe.db.count("Email Queue"), self.email_queue))
+
+	def patch(self, target, attribute, **kwargs):
+		patcher = patch.object(target, attribute, **kwargs)
+		mock = patcher.start()
+		self.addCleanup(patcher.stop)
+		return mock
+
+	def add_order(self, woocommerce_id=7101, payment_method="bacs", **values):
+		sales_order = make_sales_order(woocommerce_id=woocommerce_id, transaction_date=ORDER_DATE, **values)
+		self.wc_orders[str(woocommerce_id)] = _dict(payment_method=payment_method)
+		return sales_order
+
+	def get_proformas(self, sales_order):
+		return frappe.get_all(
+			"Proforma Invoice", filters={"sales_order": sales_order, "docstatus": 1}, pluck="name"
+		)
+
+
+class TestEnqueueProforma(ProformaCase):
+	def test_enqueues_after_commit(self):
+		sales_order = self.add_order()
+		proformas.enqueue_proforma(sales_order)
+		self.enqueue.assert_called_once()
+		kwargs = self.enqueue.call_args.kwargs
+		self.assertEqual(kwargs["sales_order"], sales_order.name)
+		self.assertTrue(kwargs["enqueue_after_commit"])
+		self.assertTrue(kwargs["deduplicate"])
+		self.assertEqual(kwargs["job_id"], f"polish_payments_proforma::{sales_order.name}")
+
+	def test_not_for_an_order_of_no_shop(self):
+		proformas.enqueue_proforma(make_sales_order(woocommerce_id=None, transaction_date=ORDER_DATE))
+		self.enqueue.assert_not_called()
+
+	def test_not_while_proformas_are_off(self):
+		frappe.db.set_single_value(SETTINGS, "make_proformas", 0)
+		proformas.enqueue_proforma(self.add_order())
+		self.enqueue.assert_not_called()
+
+	def test_not_in_an_order_import(self):
+		sales_order = self.add_order()
+		frappe.flags.woocommerce_order_import = True
+		try:
+			proformas.enqueue_proforma(sales_order)
+		finally:
+			frappe.flags.woocommerce_order_import = False
+		self.enqueue.assert_not_called()
+
+	def test_not_when_no_gateway_of_the_shop_is_a_bank_transfer(self):
+		settings = frappe.get_doc(SETTINGS)
+		settings.payment_method_map = [
+			row for row in settings.payment_method_map if row.payment_method != "bacs"
+		]
+		settings.save()
+		proformas.enqueue_proforma(self.add_order())
+		self.enqueue.assert_not_called()
+
+
+class TestMakeProforma(ProformaCase):
+	def test_makes_a_submitted_proforma_of_all_lines(self):
+		sales_order = self.add_order()
+		name = proformas.make_proforma(sales_order.name)
+		self.assertEqual(self.get_proformas(sales_order.name), [name])
+		proforma = frappe.get_doc("Proforma Invoice", name)
+		self.assertEqual(proforma.status, "Issued")
+		self.assertEqual(proforma.print_format, PRINT_FORMAT)
+		self.assertEqual(
+			[item.so_detail for item in proforma.items], [item.name for item in sales_order.items]
+		)
+		self.assertEqual(proforma.total_qty, sales_order.total_qty)
+		# Emailing customers is off
+		self.send.assert_not_called()
+
+	def test_once_per_sales_order(self):
+		sales_order = self.add_order()
+		proformas.make_proforma(sales_order.name)
+		self.assertIsNone(proformas.make_proforma(sales_order.name))
+		self.assertEqual(len(self.get_proformas(sales_order.name)), 1)
+
+	def test_not_for_another_gateway(self):
+		sales_order = self.add_order(payment_method="przelewy24")
+		self.assertIsNone(proformas.make_proforma(sales_order.name))
+		self.assertFalse(self.get_proformas(sales_order.name))
+
+	def test_not_for_an_order_the_shop_no_longer_lists(self):
+		sales_order = self.add_order()
+		del self.wc_orders[sales_order.woocommerce_id]
+		self.assertIsNone(proformas.make_proforma(sales_order.name))
+
+	def test_not_for_a_paid_or_closed_order(self):
+		paid = self.add_order(woocommerce_id=7102)
+		frappe.db.set_value("Sales Order", paid.name, "advance_paid", paid.grand_total)
+		closed = self.add_order(woocommerce_id=7103)
+		frappe.db.set_value("Sales Order", closed.name, "status", "Closed")
+		for sales_order in (paid, closed):
+			self.assertIsNone(proformas.make_proforma(sales_order.name))
+			self.assertFalse(self.get_proformas(sales_order.name))
+
+
+class TestSendProforma(ProformaCase):
+	def setUp(self):
+		super().setUp()
+		frappe.db.set_single_value(SETTINGS, "email_customers", 1)
+		self.patch(frappe, "are_emails_muted", return_value=False)
+
+	def add_email_account(self):
+		# Written as a row: its form would log in to the mail server
+		frappe.get_doc(
+			{
+				"doctype": "Email Account",
+				"email_account_name": "_Test Polish Payments Outgoing",
+				"email_id": "shop@example.com",
+				"enable_outgoing": 1,
+				"default_outgoing": 1,
+			}
+		).db_insert()
+
+	def test_sent_when_allowed(self):
+		self.add_email_account()
+		sales_order = self.add_order()
+		name = proformas.make_proforma(sales_order.name)
+		self.send.assert_called_once_with(name, CONTACT_EMAIL)
+
+	def test_not_sent_without_an_email_account(self):
+		proformas.make_proforma(self.add_order().name)
+		self.send.assert_not_called()
+
+	def test_not_sent_while_emails_are_muted(self):
+		self.add_email_account()
+		frappe.are_emails_muted.return_value = True
+		proformas.make_proforma(self.add_order().name)
+		self.send.assert_not_called()
+
+	def test_not_sent_while_emailing_customers_is_off(self):
+		self.add_email_account()
+		frappe.db.set_single_value(SETTINGS, "email_customers", 0)
+		proformas.make_proforma(self.add_order().name)
+		self.send.assert_not_called()
+
+	def test_a_failed_send_keeps_the_proforma(self):
+		self.add_email_account()
+		self.send.side_effect = frappe.ValidationError("No PDF")
+		sales_order = self.add_order()
+		name = proformas.make_proforma(sales_order.name)
+		self.assertEqual(self.get_proformas(sales_order.name), [name])
+		frappe.log_error.assert_called_once()
+
+
+class TestUnpaidBankTransfers(ProformaCase):
+	def make_proforma(self, woocommerce_id, days_ago):
+		sales_order = self.add_order(woocommerce_id=woocommerce_id)
+		name = proformas.make_proforma(sales_order.name)
+		frappe.db.set_value("Proforma Invoice", name, "proforma_date", add_days(today(), -days_ago))
+		return sales_order, name
+
+	def test_counts_proformas_unpaid_a_week_on(self):
+		_unpaid, overdue = self.make_proforma(7111, days_ago=8)
+		self.make_proforma(7112, days_ago=2)
+		paid, _name = self.make_proforma(7113, days_ago=8)
+		frappe.db.set_value("Sales Order", paid.name, "advance_paid", paid.grand_total)
+		self.assertEqual(proformas.get_unpaid_proformas(), [overdue])
+		card = proformas.get_unpaid_bank_transfers_card()
+		self.assertEqual(card["value"], 1)
+		self.assertEqual(card["route_options"], {"name": ["in", [overdue]]})
+
+
+class TestPrintFormat(ProformaCase):
+	def add_vat(self, sales_order_values):
+		account = frappe.get_all(
+			"Account",
+			filters={"company": COMPANY, "account_type": "Tax", "is_group": 0},
+			pluck="name",
+			limit=1,
+		)[0]
+		sales_order_values["taxes"] = [
+			{
+				"charge_type": "On Net Total",
+				"account_head": account,
+				"description": "VAT 23% @ 23.0",
+				"rate": 23,
+				"included_in_print_rate": 1,
+			}
+		]
+
+	def add_bank_account(self):
+		frappe.get_doc({"doctype": "Bank", "bank_name": "_Test PP Bank", "swift_number": "TESTPLPW"}).insert()
+		account = frappe.get_doc(
+			{
+				"doctype": "Account",
+				"account_name": "_Test PP Bank",
+				"company": COMPANY,
+				"parent_account": get_bank_group(COMPANY),
+				"account_type": "Bank",
+			}
+		).insert()
+		frappe.get_doc(
+			{
+				"doctype": "Bank Account",
+				"account_name": "_Test PP Account",
+				"bank": "_Test PP Bank",
+				"company": COMPANY,
+				"is_company_account": 1,
+				"is_default": 1,
+				"account": account.name,
+				"iban": IBAN,
+			}
+		).insert()
+
+	def render(self, sales_order):
+		"""
+		What ERPNext prints for a proforma: the Sales Order copy, as HTML (its PDF is rendered from it)
+		"""
+		proforma = frappe.get_doc("Proforma Invoice", proformas.make_proforma(sales_order.name))
+		copy = proforma.get_sales_order_copy()
+		return copy, frappe.get_print("Sales Order", sales_order.name, print_format=PRINT_FORMAT, doc=copy)
+
+	def test_prints_the_vat_and_the_account(self):
+		self.add_bank_account()
+		values = {}
+		self.add_vat(values)
+		sales_order = self.add_order(rate=1234.5, **values)
+		copy, html = self.render(sales_order)
+		details = get_proforma_details(copy)
+		self.assertEqual(details.number, copy.proforma_no)
+		self.assertIn(copy.proforma_no, html)
+		self.assertIn("W tytule przelewu prosimy podać", html)
+		self.assertIn(format_iban(IBAN), html)
+		self.assertIn("TESTPLPW", html)
+
+		[line] = details.lines
+		self.assertEqual(line.vat_rate, "23%")
+		self.assertEqual(line.net_amount, fmt(1003.66, copy))
+		self.assertEqual(line.vat_amount, fmt(230.84, copy))
+		self.assertEqual(line.gross_amount, fmt(1234.5, copy))
+		self.assertEqual([tax.label for tax in details.taxes], ["VAT 23%"])
+
+	def test_prints_without_a_bank_account(self):
+		sales_order = self.add_order()
+		copy, html = self.render(sales_order)
+		self.assertIsNone(get_proforma_details(copy).bank)
+		self.assertIn(copy.proforma_no, html)
+
+
+class TestFormatIban(IntegrationTestCase):
+	def test_groups_of_four(self):
+		self.assertEqual(format_iban(" pl61 1090101400000712 19812874"), "PL61 1090 1014 0000 0712 1981 2874")

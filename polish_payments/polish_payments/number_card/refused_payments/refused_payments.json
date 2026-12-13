@@ -1,0 +1,23 @@
+{
+ "color": "#E24C4C",
+ "creation": "2026-12-12 12:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Number Card",
+ "document_type": "Payment Confirmation",
+ "filters_json": "[[\"Payment Confirmation\", \"status\", \"=\", \"Refused\"]]",
+ "function": "Count",
+ "idx": 0,
+ "is_public": 1,
+ "is_standard": 1,
+ "label": "Refused Payments",
+ "modified": "2026-12-12 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Polish Payments",
+ "name": "Refused Payments",
+ "owner": "Administrator",
+ "report_function": "Sum",
+ "show_full_number": 0,
+ "show_percentage_stats": 0,
+ "stats_time_interval": "Daily",
+ "type": "Document Type"
+}

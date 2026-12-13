@@ -1,0 +1,124 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-12 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "payment_method_map_section",
+  "add_payment_methods",
+  "payment_method_map",
+  "bank_transfers_section",
+  "bank_transfer_mode_of_payment",
+  "make_proformas",
+  "column_break_bank",
+  "email_customers",
+  "checks_section",
+  "lookback_days"
+ ],
+ "fields": [
+  {
+   "fieldname": "payment_method_map_section",
+   "fieldtype": "Section Break",
+   "label": "Payment Method Map",
+   "description": "Each payment method of a shop and the Mode of Payment of its orders. Polish Payments handles exactly the Sales Orders whose payment method maps to a Mode of Payment picked below or in a provider's settings; the others are left alone."
+  },
+  {
+   "fieldname": "add_payment_methods",
+   "fieldtype": "Button",
+   "label": "Add Missing Payment Methods"
+  },
+  {
+   "fieldname": "payment_method_map",
+   "fieldtype": "Table",
+   "options": "Polish Payments Method",
+   "label": "Payment Method Map"
+  },
+  {
+   "fieldname": "bank_transfers_section",
+   "fieldtype": "Section Break",
+   "label": "Bank Transfers"
+  },
+  {
+   "fieldname": "bank_transfer_mode_of_payment",
+   "fieldtype": "Link",
+   "options": "Mode of Payment",
+   "label": "Bank Transfer Mode of Payment",
+   "default": "Przelew bankowy",
+   "description": "The orders whose payment method maps to it are paid by bank transfer: they get a proforma, and are found on the PKO statement"
+  },
+  {
+   "fieldname": "make_proformas",
+   "fieldtype": "Check",
+   "label": "Make Proformas",
+   "default": "1",
+   "description": "Make a Proforma Invoice when the Sales Order of a bank transfer order is submitted"
+  },
+  {
+   "fieldname": "column_break_bank",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "email_customers",
+   "fieldtype": "Check",
+   "label": "Email Customers",
+   "default": "0",
+   "description": "Email each proforma to the Sales Order's contact email. Only while the site has a default outgoing Email Account and emails aren't muted; otherwise proformas are made and left for a person to send from their form."
+  },
+  {
+   "fieldname": "checks_section",
+   "fieldtype": "Section Break",
+   "label": "Checks"
+  },
+  {
+   "fieldname": "lookback_days",
+   "fieldtype": "Int",
+   "label": "Lookback Days",
+   "default": "60",
+   "non_negative": 1,
+   "description": "How many days after its date an unpaid Sales Order is still checked"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-13 10:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Polish Payments",
+ "name": "Polish Payments Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 0,
+   "delete": 0,
+   "submit": 0,
+   "email": 0,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "share": 1
+  },
+  {
+   "role": "Accounts Manager",
+   "read": 1,
+   "write": 1,
+   "create": 0,
+   "delete": 0,
+   "submit": 0,
+   "email": 0,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "share": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
