@@ -2,7 +2,7 @@
 
 The implementation plan of polish_payments, by phase, and what is still to be built. Each entry says why it matters and where to start. Priorities follow the one shop it runs for, kosiarkiluba.pl (company Prestige Garden, PLN, Poland only, banking with PKO BP), whose orders come into ERPNext through woocommerce_conduit. When you find something to do later, add it here (see CLAUDE.md), and remove the entry in the commit that does it. Put a choice the user has to make under Open questions.
 
-Built, as CLAUDE.md's Architecture describes it: phase 3's Przelewy24 half (waiting for its credentials, see phase 3), phase 1a (a proforma for every bank transfer order, with its Polish print format), and phase 0 (foundations): woocommerce_conduit as a required app, Polish Payments Settings with its Payment Method Map, the Modes of Payment and clearing accounts made on install and after migrate, Selling Settings' proformas ticked, and the registry of transaction ids (`find_booked_payment`).
+Built, as CLAUDE.md's Architecture describes it: phase 3's Przelewy24 half (waiting for its credentials, see phase 3), phase 1a (a proforma for every bank transfer order, with its Polish print format), and phase 0 (foundations): woocommerce_conduit as a required app, Polish Payments Settings with its Payment Method Map, the Modes of Payment and clearing accounts made on install and after migrate, Selling Settings' proformas ticked, the site set up for the shop's invoices (Disable Rounded Total, VAT included in the shops' tax templates, Sales Invoices that take their orders' advances), and the registry of transaction ids (`find_booked_payment`).
 
 The first phases are about the customer's side: what the customer is sent, and what the customer paid. What the processors keep (commissions), and how their payouts reach PKO, come later.
 
@@ -139,7 +139,7 @@ Every sale to a buyer without a NIP is registered on the fiscal printer (a recei
   - **Bank transfer:** when the proforma transfer, with what the order had before, reaches or passes its total (phase 2: a transfer above the total is booked whole, the surplus an unallocated advance of the Customer's for a person to refund; one below it is booked, and the order is invoiced by the transfer that completes it).
   - **Credit Agricole:** on the accepted application (S60), whose credit pays the order.
   - Made by a job after the booking's commit (the Sales Order's name, `long`, `job_id` + `deduplicate`), under the order's lock, so an invoice that fails never undoes the payment: it is logged, and a person makes it from the Sales Order. The job makes none when the order is owed anything, or has an invoice already (conduit's `get_order_invoices`, drafts included).
-- **Its advances.** The invoice is made with ERPNext's `make_sales_invoice` and `allocate_advances_automatically` ticked, so it takes the Payment Entries of the order (`_set_advances`). The app also makes it the default of every new Sales Invoice (Site setup, below), so one a person makes from the Sales Order takes them too: on a fresh site it is off, and ERPNext's mapper then takes no advance.
+- **Its advances.** The invoice is made with ERPNext's `make_sales_invoice`, which takes the Payment Entries allocated to the order (`_set_advances`), as every new Sales Invoice has `allocate_advances_automatically` and `only_include_allocated_payments` ticked by default (built: CLAUDE.md, Booking).
 - **Company or person: the NIP on the WooCommerce order** (decided). conduit gives the order's Customer the NIP of the order when it creates the Sales Order, and ERPNext fetches the Customer's `tax_id` onto the Sales Order and onto the invoice (on every save: the field is read-only and fetched, so the app never writes it). The invoice's `tax_id` is what every later step tests. In Polish law an invoice without the buyer's NIP is not a company's, so one made by hand without it is a consumer's.
 - **A regular VAT invoice** (decided), not an advance invoice: the order is paid in full when it is made.
 - **Its lines are the receipt's.** Shipping is on lines of the order (decided; conduit books it as a charge today, see Changes asked of woocommerce_conduit): taxed at the goods' rates by their share of the order, as conduit splits it now, with one shipping line per VAT rate, so the invoice shows how it is taxed, its items add up to its total, and the receipt is its items.
@@ -147,16 +147,6 @@ Every sale to a buyer without a NIP is registered on the fiscal printer (a recei
   - **Without**, while the switch is on, it is kept as a draft, for staff to submit when the fiscal printer is on: submitting prints its receipt (Fiscal receipts, below). With the switch off, it is submitted at once.
 - **Dated when submitted** (decided): every Sales Invoice of the site, this app's or a person's, whatever the switch, takes the date and time it is submitted, not the payment's; a consumer's takes its receipt's. Invoices haven't been backdated since KSeF started. The one exception is conduit's WooCommerce Order Import (`frappe.flags.woocommerce_order_import`), which dates the old orders it imports when they were paid: those are for lookup only.
 - **conduit's Order Import** makes and submits an invoice at payment today (`make_invoice`), a consumer's with no receipt. It must not invoice once the switch is on (Changes asked of woocommerce_conduit).
-
-### Site setup
-
-The settings a shop's invoices need are the app's to make (decided), on install and after every migrate, as it makes its Modes of Payment (`install.set_up`). Today they are manual steps of development/CLAUDE.md's "Setting up a new site", which then points here.
-
-- **Disable Rounded Total**, in Global Defaults, so a document keeps its grosze and the payments match its total (what `describe_rounding` warns of today).
-- **VAT included in the rates.** On the Sales Taxes and Charges Template of each WooCommerce Server (`sales_taxes_and_charges_template`), "Is this Tax included in Basic Rate?" (`included_in_print_rate`) ticked on its VAT rows (`get_vat_rows`, conduit's `tasks/taxes.py`, which reads the first of them as `prices_include_tax`), as the shop's prices are gross.
-- **Advances taken by every new Sales Invoice:** `allocate_advances_automatically` ticked by default (a Property Setter), so an invoice made from a paid Sales Order, by the app or a person, takes its Payment Entries.
-
-The tests' fixtures keep ticking `disable_rounded_total` on their own Sales Orders, as a test can't count on the site's.
 
 ### The switch
 

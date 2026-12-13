@@ -1,8 +1,15 @@
 import frappe
+from frappe.custom.doctype.property_setter.property_setter import make_property_setter
+from woocommerce_conduit.tasks.taxes import get_vat_rows
 
 from polish_payments.payment_methods import SETTINGS, make_clearing_accounts, make_modes_of_payment
 from polish_payments.processors import PROCESSORS
 from polish_payments.proforma_print import PRINT_FORMAT
+
+# The defaults every new Sales Invoice takes: the advances of its Sales Orders, and only the part of each that
+# is allocated to them, so the surplus of a payment above its order stays for a refund rather than paying
+# another order of the Customer's
+INVOICE_DEFAULTS = {"allocate_advances_automatically": "1", "only_include_allocated_payments": "1"}
 
 
 def before_install():
@@ -26,7 +33,9 @@ def set_up() -> None:
 	"""
 	What the app needs, made when missing and never changed once a person has set it: the Modes of Payment,
 	the settings' defaults (which preset each settings page's Mode of Payment to the one made), the processors'
-	clearing accounts, and ERPNext's Proforma Invoice
+	clearing accounts, and ERPNext's Proforma Invoice. Then what the shop's invoices need, set again on every
+	migrate, as the app depends on it: totals in grosze, VAT included in the shop's prices, and invoices that
+	take their orders' advances.
 	"""
 	make_modes_of_payment()
 	for doctype in (SETTINGS, *(processor.settings_doctype for processor in PROCESSORS)):
@@ -34,6 +43,9 @@ def set_up() -> None:
 	make_clearing_accounts()
 	enable_proformas()
 	set_proforma_print_format()
+	disable_rounded_total()
+	include_vat_in_shop_prices()
+	set_invoice_defaults()
 
 
 def set_settings_defaults(doctype: str) -> None:
@@ -72,3 +84,68 @@ def set_proforma_print_format() -> None:
 		"Selling Settings", "default_proforma_print_format"
 	):
 		frappe.db.set_single_value("Selling Settings", "default_proforma_print_format", PRINT_FORMAT)
+
+
+def disable_rounded_total() -> None:
+	"""
+	Global Defaults' Disable Rounded Total, so a document keeps its grosze and a payment of the shop's total
+	pays it. Saved as a document, as its `on_update` makes it the default of the selling and buying doctypes.
+	Before the setup wizard Global Defaults can't be saved (it has no default currency yet), so it is only
+	stored, and the wizard's own save of Global Defaults applies it.
+	"""
+	global_defaults = frappe.get_single("Global Defaults")
+	if global_defaults.disable_rounded_total:
+		return
+	if global_defaults.default_currency:
+		global_defaults.disable_rounded_total = 1
+		global_defaults.save(ignore_permissions=True)
+	else:
+		frappe.db.set_single_value("Global Defaults", "disable_rounded_total", 1)
+
+
+def include_vat_in_shop_prices() -> None:
+	"""
+	The shops' prices are gross: "Is this Tax included in Basic Rate?" on the VAT rows of each WooCommerce
+	Server's Sales Taxes and Charges Template, the rows conduit taxes the lines with and reads as
+	`prices_include_tax`. A template ERPNext won't save is logged and left as it is, so a migrate doesn't fail
+	on it.
+	"""
+	servers = frappe.get_all(
+		"WooCommerce Server",
+		filters={"sales_taxes_and_charges_template": ["is", "set"]},
+		fields=["name", "sales_taxes_and_charges_template"],
+	)
+	for server in servers:
+		rows = {row.name for row in get_vat_rows(server) if not row.included_in_print_rate}
+		if not rows:
+			continue
+		template = frappe.get_doc("Sales Taxes and Charges Template", server.sales_taxes_and_charges_template)
+		for row in template.taxes:
+			if row.name in rows:
+				row.included_in_print_rate = 1
+		try:
+			template.save(ignore_permissions=True)
+		except frappe.ValidationError:
+			frappe.log_error(
+				f"Polish Payments: VAT not included in the prices of {template.name}",
+				reference_doctype=template.doctype,
+				reference_name=template.name,
+			)
+
+
+def set_invoice_defaults() -> None:
+	"""
+	Every new Sales Invoice takes the advances of its Sales Orders (`INVOICE_DEFAULTS`), so one made from a paid
+	order, by the app or a person, takes its Payment Entries: ERPNext's mapper takes advances only when
+	`allocate_advances_automatically` is ticked, which it isn't by default
+	"""
+	for fieldname, value in INVOICE_DEFAULTS.items():
+		current = frappe.db.get_value(
+			"Property Setter",
+			{"doc_type": "Sales Invoice", "field_name": fieldname, "property": "default"},
+			"value",
+		)
+		if current != value:
+			make_property_setter(
+				"Sales Invoice", fieldname, "default", value, "Text", validate_fields_for_doctype=False
+			)

@@ -1,7 +1,25 @@
-import frappe
-from frappe.tests import IntegrationTestCase
+from unittest.mock import patch
 
-from polish_payments.install import before_install, enable_proformas, set_settings_defaults, set_up
+import frappe
+from erpnext.accounts.doctype.payment_entry.payment_entry import get_payment_entry
+from erpnext.accounts.doctype.sales_taxes_and_charges_template.sales_taxes_and_charges_template import (
+	SalesTaxesandChargesTemplate,
+)
+from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
+from frappe.tests import IntegrationTestCase
+from frappe.utils import today
+
+from polish_payments.booking import book_advance_payment
+from polish_payments.install import (
+	INVOICE_DEFAULTS,
+	before_install,
+	disable_rounded_total,
+	enable_proformas,
+	include_vat_in_shop_prices,
+	set_invoice_defaults,
+	set_settings_defaults,
+	set_up,
+)
 from polish_payments.payment_methods import (
 	BANK_TRANSFER,
 	PRZELEWY24,
@@ -11,7 +29,7 @@ from polish_payments.payment_methods import (
 	make_modes_of_payment,
 )
 from polish_payments.processors import PROCESSORS
-from polish_payments.tests.fixtures import ABBR, COMPANY, make_server
+from polish_payments.tests.fixtures import ABBR, COMPANY, SERVER, make_sales_order, make_server
 
 
 class TestModesOfPayment(IntegrationTestCase):
@@ -133,3 +151,132 @@ class TestProformas(IntegrationTestCase):
 		frappe.db.set_single_value("Selling Settings", "enable_proforma_invoice", 0)
 		enable_proformas()
 		self.assertTrue(frappe.db.get_single_value("Selling Settings", "enable_proforma_invoice"))
+
+
+class TestShopInvoiceSetup(IntegrationTestCase):
+	def setUp(self):
+		frappe.db.savepoint("shop_invoice_setup")
+
+	def tearDown(self):
+		frappe.db.rollback(save_point="shop_invoice_setup")
+		# The rollback undoes the Property Setters and defaults, not what Frappe cached of them
+		frappe.clear_cache()
+
+	def test_rounded_total_is_disabled_for_the_selling_documents(self):
+		frappe.db.set_single_value("Global Defaults", "disable_rounded_total", 0)
+		disable_rounded_total()
+		self.assertTrue(frappe.db.get_single_value("Global Defaults", "disable_rounded_total"))
+		self.assertEqual(
+			frappe.db.get_value("Property Setter", "Sales Order-disable_rounded_total-default", "value"), "1"
+		)
+
+	def test_before_the_setup_wizard_it_is_only_stored(self):
+		# Global Defaults can't be saved without a default currency; the wizard's save applies it
+		frappe.db.set_single_value("Global Defaults", {"disable_rounded_total": 0, "default_currency": None})
+		disable_rounded_total()
+		self.assertTrue(frappe.db.get_single_value("Global Defaults", "disable_rounded_total"))
+
+	def test_the_shops_vat_rows_include_the_vat_in_the_prices(self):
+		template = self.make_template()
+		include_vat_in_shop_prices()
+		self.assertEqual(self.get_rows(template), [("On Net Total", 1), ("Actual", 0)])
+
+	def test_a_template_erpnext_refuses_is_logged_and_kept(self):
+		template = self.make_template()
+		with (
+			patch.object(SalesTaxesandChargesTemplate, "validate", side_effect=frappe.ValidationError),
+			patch("frappe.log_error") as log_error,
+		):
+			include_vat_in_shop_prices()
+		log_error.assert_called_once()
+		self.assertEqual(self.get_rows(template), [("On Net Total", 0), ("Actual", 0)])
+
+	def test_a_new_invoice_takes_the_payments_allocated_to_its_order(self):
+		frappe.db.delete(
+			"Property Setter",
+			{
+				"doc_type": "Sales Invoice",
+				"field_name": ["in", list(INVOICE_DEFAULTS)],
+				"property": "default",
+			},
+		)
+		set_invoice_defaults()
+		make_modes_of_payment()
+		set_settings_defaults("Przelewy24 Settings")
+		make_server()
+		make_clearing_accounts()
+		account = get_mode_of_payment_account(PRZELEWY24, COMPANY)
+		sales_order = make_sales_order(woocommerce_id=7101)
+		payment = book_advance_payment(
+			sales_order,
+			mode_of_payment=PRZELEWY24,
+			amount=sales_order.grand_total,
+			paid_on=today(),
+			reference_no="TEST-ADVANCE-7101",
+		)
+		# A payment of the Customer's allocated to no order, as the surplus of one above its order would be
+		other = make_sales_order(woocommerce_id=7102)
+		unallocated = get_payment_entry("Sales Order", other.name, party_amount=100, bank_account=account)
+		unallocated.references = []
+		unallocated.reference_no = "TEST-UNALLOCATED-7102"
+		unallocated.reference_date = today()
+		unallocated.insert().submit()
+
+		invoice = make_sales_invoice(sales_order.name)
+		self.assertEqual(
+			[(row.reference_name, row.allocated_amount) for row in invoice.advances],
+			[(payment.name, sales_order.grand_total)],
+		)
+
+	def make_template(self) -> str:
+		"""
+		A tax template of the company with its VAT not included, the template of the shop
+		"""
+		make_server()
+		tax_account = frappe.db.get_value(
+			"Account", {"company": COMPANY, "account_type": "Tax", "is_group": 0}
+		) or (
+			frappe.get_doc(
+				{
+					"doctype": "Account",
+					"account_name": "_Test VAT",
+					"parent_account": f"Duties and Taxes - {ABBR}",
+					"company": COMPANY,
+					"account_type": "Tax",
+				}
+			)
+			.insert()
+			.name
+		)
+		template = frappe.get_doc(
+			{
+				"doctype": "Sales Taxes and Charges Template",
+				"title": "_Test Polish Payments VAT",
+				"company": COMPANY,
+				"taxes": [
+					{
+						"charge_type": "On Net Total",
+						"account_head": tax_account,
+						"description": "VAT",
+						"rate": 23,
+					},
+					{
+						"charge_type": "Actual",
+						"account_head": tax_account,
+						"description": "A charge",
+						"tax_amount": 10,
+					},
+				],
+			}
+		).insert()
+		frappe.db.set_value("WooCommerce Server", SERVER, "sales_taxes_and_charges_template", template.name)
+		return template.name
+
+	def get_rows(self, template: str) -> list[tuple[str, int]]:
+		rows = frappe.get_all(
+			"Sales Taxes and Charges",
+			filters={"parent": template, "parenttype": "Sales Taxes and Charges Template"},
+			fields=["charge_type", "included_in_print_rate"],
+			order_by="idx",
+		)
+		return [(row.charge_type, row.included_in_print_rate) for row in rows]
