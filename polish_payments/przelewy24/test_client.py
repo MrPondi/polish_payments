@@ -34,7 +34,16 @@ class TestClient(IntegrationTestCase):
 	def test_it_asks_production_with_the_pos_id_and_report_key(self):
 		self.assertEqual(self.client.session.auth, ("12345", "key"))
 		self.assertEqual(self.client.base_url, PRODUCTION_URL)
-		self.assertEqual(Przelewy24Client("1", "k", sandbox=True).base_url, SANDBOX_URL)
+
+	def test_nothing_but_a_live_test_turns_production_off(self):
+		self.assertRaises(TypeError, Przelewy24Client, "1", "k", sandbox=True)
+		with self.assertRaises(AttributeError):
+			self.client.base_url = SANDBOX_URL
+		self.assertFalse(frappe.get_meta("Przelewy24 Settings").has_field("sandbox"))
+		with patch.dict(frappe.conf, {"przelewy24_sandbox": 1, "sandbox": 1}):
+			self.assertEqual(self.client.base_url, PRODUCTION_URL)
+		with patch.dict(frappe.flags, {"live_test": True}):
+			self.assertEqual(self.client.base_url, SANDBOX_URL)
 
 	def test_a_transaction_is_read_from_its_data(self):
 		self.get.return_value = answer(body={"data": {"orderId": 5, "status": 2}, "responseCode": 0})
@@ -80,15 +89,48 @@ class TestClientFromSettings(IntegrationTestCase):
 		settings = frappe.get_doc("Przelewy24 Settings")
 		settings.pos_id = "777"
 		settings.report_key = "*****"
-		settings.sandbox = 1
 		with patch.object(type(settings), "get_password", return_value="stored") as get_password:
 			client = Przelewy24Client.from_settings(settings)
 		get_password.assert_called_once()
 		self.assertEqual(client.session.auth, ("777", "stored"))
-		self.assertEqual(client.base_url, SANDBOX_URL)
+		self.assertEqual(client.base_url, PRODUCTION_URL)
 
 	def test_a_report_key_typed_in_is_taken(self):
 		settings = frappe.get_doc("Przelewy24 Settings")
 		settings.pos_id = "777"
 		settings.report_key = "typed"
 		self.assertEqual(Przelewy24Client.from_settings(settings).session.auth, ("777", "typed"))
+
+
+class TestTheGuard(IntegrationTestCase):
+	"""
+	A test never reaches Przelewy24's production; only a live test reaches its sandbox
+	"""
+
+	def test_a_test_that_forgot_to_mock_przelewy24_does_not_reach_it(self):
+		client = Przelewy24Client("12345", "key")
+		with patch("requests.Session.request") as request:
+			self.assertRaisesRegex(Przelewy24Error, "Tests must not call", client.test_access)
+			# Production's, whatever the switch of the live tests says outside a test
+			with patch.object(frappe, "in_test", False):
+				self.assertEqual(client.base_url, PRODUCTION_URL)
+				with patch.dict(frappe.flags, {"live_test": True}):
+					self.assertEqual(client.base_url, PRODUCTION_URL)
+		request.assert_not_called()
+
+	def test_a_live_test_may_reach_the_sandbox_only(self):
+		client = Przelewy24Client("12345", "key")
+		with patch.dict(frappe.flags, {"live_test": True}), patch.object(client.session, "get") as get:
+			get.return_value = answer(body={"data": True})
+			self.assertTrue(client.test_access())
+		self.assertEqual(get.call_args.args[0], SANDBOX_URL + "testAccess")
+
+	def test_a_live_test_never_reaches_production(self):
+		client = Przelewy24Client("12345", "key")
+		with (
+			patch.dict(frappe.flags, {"live_test": True}),
+			patch.object(Przelewy24Client, "base_url", PRODUCTION_URL),
+			patch.object(client.session, "get") as get,
+		):
+			self.assertRaisesRegex(Przelewy24Error, "production", client.test_access)
+		get.assert_not_called()

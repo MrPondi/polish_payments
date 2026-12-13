@@ -24,7 +24,6 @@ class Przelewy24Settings(Document):
 		mode_of_payment: DF.Link | None
 		pos_id: DF.Data | None
 		report_key: DF.Password | None
-		sandbox: DF.Check
 	# end: auto-generated types
 
 	def validate(self):

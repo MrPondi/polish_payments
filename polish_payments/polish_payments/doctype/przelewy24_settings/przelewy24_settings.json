@@ -6,7 +6,6 @@
  "engine": "InnoDB",
  "field_order": [
   "enabled",
-  "sandbox",
   "credentials_section",
   "merchant_id",
   "pos_id",
@@ -25,17 +24,10 @@
    "description": "Check the payments of the orders whose payment method maps to the Mode of Payment below, every hour, and now from this page's Check Payments button"
   },
   {
-   "fieldname": "sandbox",
-   "fieldtype": "Check",
-   "label": "Sandbox",
-   "default": "0",
-   "description": "Ask sandbox.przelewy24.pl rather than secure.przelewy24.pl"
-  },
-  {
    "fieldname": "credentials_section",
    "fieldtype": "Section Break",
    "label": "Credentials",
-   "description": "From the Przelewy24 panel. The REST API is asked with the POS ID and the report key; nothing is ever charged or changed."
+   "description": "From the Przelewy24 panel of the shop's production account: the app always asks secure.przelewy24.pl. The REST API is asked with the POS ID and the report key; nothing is ever charged or changed."
   },
   {
    "fieldname": "merchant_id",
@@ -86,7 +78,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-13 10:00:00.000000",
+ "modified": "2026-12-13 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Przelewy24 Settings",

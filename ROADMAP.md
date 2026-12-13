@@ -107,6 +107,14 @@ The code was written without having read a real answer of `transaction/by/sessio
 
 Until these are settled, leave the hourly job to find Needs Review orders rather than relaxing the checks. Each Needs Review confirmation says why.
 
+### Przelewy24: the sandbox's secrets for the live tests (for the user)
+
+The live tests (`polish_payments/tests/live/test_przelewy24_sandbox.py`) skip until they have a Przelewy24 sandbox account's credentials: the app itself always asks production, and only these tests ask the sandbox.
+
+**Why:** they are what tells that Przelewy24 changed its API, or that the client no longer reads it as it answers (a transaction read back, the credentials check, the signature with the CRC key), before the hourly job finds out on real orders.
+
+**To do:** ask Przelewy24 for a sandbox account if the shop has none (it is separate from production, with its own panel at `sandbox.przelewy24.pl`), then put its `P24_SANDBOX_MERCHANT_ID`, `P24_SANDBOX_REPORT_KEY` (the sandbox panel's "Klucz do raportów"), `P24_SANDBOX_CRC` and, if it differs from the merchant ID, `P24_SANDBOX_POS_ID` in `development/live-tests.env` (`NAME=value` lines) and, as secrets, in this repo's GitHub Environment `live` (Settings, Environments). Then run them as development/CLAUDE.md's "Live tests" says, with `--app polish_payments`, and from Actions (Live tests, Run workflow). They were checked only against a stand-in for the sandbox so far: their first real run may show how the sandbox really answers a transaction registered and not paid, or one it doesn't know.
+
 ### Credit Agricole (parked)
 
 Credit Agricole's half is parked until the shop's native Credit Agricole integration is finished and has been looked at (see Open questions). The framework is built for it to be added as a second processor:

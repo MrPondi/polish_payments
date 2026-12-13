@@ -7,6 +7,10 @@ that fails (5xx) or whose connection drops is sent again, as conduit's WooCommer
 (`get_retry_delay`). Failed requests, and all of them while the settings' Log All Requests is ticked, are kept
 as Integration Requests (service "Przelewy24"), written with `frappe.deferred_insert`, so a rolled-back job
 keeps its log.
+
+It always asks Przelewy24's production, and nothing (a setting, the site's config, a flag) turns that off: the
+sandbox is asked only by the live tests (`polish_payments/tests/live`), under `frappe.flags.live_test`. Other
+tests mock Przelewy24, and a request one forgot to mock is refused, as is production under a live test.
 """
 
 import traceback
@@ -42,8 +46,7 @@ class Przelewy24Error(ProcessorError):
 
 
 class Przelewy24Client:
-	def __init__(self, pos_id: str, report_key: str, sandbox: bool = False, log_all_requests: bool = False):
-		self.base_url = SANDBOX_URL if sandbox else PRODUCTION_URL
+	def __init__(self, pos_id: str, report_key: str, log_all_requests: bool = False):
 		self.log_all_requests = bool(log_all_requests)
 		self.session = requests.Session()
 		self.session.auth = (cstr(pos_id).strip(), cstr(report_key).strip())
@@ -59,7 +62,16 @@ class Przelewy24Client:
 		# The form sends a stored password masked
 		if not report_key or set(report_key) == {"*"}:
 			report_key = settings.get_password("report_key", raise_exception=False)
-		return cls(settings.pos_id, report_key or "", settings.sandbox, settings.log_all_requests)
+		return cls(settings.pos_id, report_key or "", settings.log_all_requests)
+
+	@property
+	def base_url(self) -> str:
+		"""
+		Production, always: the sandbox only under a live test, which is never Frappe's own work
+		"""
+		if frappe.in_test and frappe.flags.live_test:
+			return SANDBOX_URL
+		return PRODUCTION_URL
 
 	def test_access(self) -> bool:
 		"""
@@ -109,8 +121,12 @@ class Przelewy24Client:
 		self, path: str, reference_doctype: str | None = None, reference_name: str | None = None
 	) -> requests.Response:
 		url = self.base_url + path
-		# Tests mock Przelewy24: one that forgot to must not reach it
-		if frappe.in_test and getattr(self.session.get, "__func__", None) is requests.Session.get:
+		# Tests mock Przelewy24: one that forgot to must not reach it. Live tests (tests/live) may reach its
+		# sandbox, never production
+		if frappe.in_test and frappe.flags.live_test:
+			if not url.startswith(SANDBOX_URL):
+				raise Przelewy24Error(f"Live tests must not call Przelewy24's production: {url}")
+		elif frappe.in_test and getattr(self.session.get, "__func__", None) is requests.Session.get:
 			raise Przelewy24Error(f"Tests must not call Przelewy24: {url}")
 		started = monotonic()
 		for attempt in count():

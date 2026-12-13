@@ -48,7 +48,7 @@ Then:
 - Proformas are made but not emailed until you tick Email Customers in Polish Payments Settings. Tick it once the site has a working outgoing Email Account.
 - Give the company its PKO Bank Account, as the company's default (the proforma prints its number; statements are imported into it), its NIP (Tax ID) and an Address (the proforma prints both), and upload statements as PKO Statement Imports. For amounts printed the Polish way (`6 699,00 zł`), set the number format `# ###,##` in System Settings and tick Show Currency Symbol on Right Side on the PLN Currency.
 - Przelewy24 Settings (and Credit Agricole Settings, once built) are under Providers on the Polish Payments workspace.
-- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel, and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour; to check now, use **Check Payments** on Przelewy24 Settings, empty for every order or with one Sales Order to see what Przelewy24 says about it. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace, and so is what Przelewy24 kept of the payments booked (Processor Fees, from each transaction's fee).
+- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel of the shop's production account (the app always asks production), and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour; to check now, use **Check Payments** on Przelewy24 Settings, empty for every order or with one Sales Order to see what Przelewy24 says about it. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace, and so is what Przelewy24 kept of the payments booked (Processor Fees, from each transaction's fee).
 - Fill in Credit Agricole Settings: the shop's id with the bank (PSP…), the password agreed with it, and which id the bank knows orders by (the WooCommerce ID, as the shop's integration sends it). Map the shop's Credit Agricole payment method to its Mode of Payment, Credit Agricole Raty, in the Payment Method Map.
 
 ### Contributing
@@ -72,6 +72,7 @@ Pre-commit is configured to use the following tools for checking and formatting 
 This app can use GitHub Actions for CI. The following workflows are configured:
 
 - CI: Installs this app and runs unit tests on every push to `version-16` branch.
+- Live tests: runs the tests that reach Przelewy24's sandbox (`polish_payments/tests/live`), with the secrets of the GitHub Environment `live`; started by hand, and weekly when there are commits since its last run; never on a push or a pull request. The app itself always asks Przelewy24's production.
 - Linters: Runs [Frappe Semgrep Rules](https://github.com/frappe/semgrep-rules) and [pip-audit](https://pypi.org/project/pip-audit/) on every pull request.
 
 ### License
