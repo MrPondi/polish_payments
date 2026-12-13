@@ -10,6 +10,10 @@ from polish_payments.proforma_print import PRINT_FORMAT
 # is allocated to them, so the surplus of a payment above its order stays for a refund rather than paying
 # another order of the Customer's
 INVOICE_DEFAULTS = {"allocate_advances_automatically": "1", "only_include_allocated_payments": "1"}
+# How Polish documents write an amount, 6 699,00 zł: a space between thousands and a comma before the grosze,
+# where Frappe's number format for Poland has 6.699,00, with the symbol first
+POLISH_NUMBER_FORMAT = "# ###,##"
+FRAPPES_POLISH_NUMBER_FORMAT = "#.###,##"
 
 
 def before_install():
@@ -35,7 +39,8 @@ def set_up() -> None:
 	the settings' defaults (which preset each settings page's Mode of Payment to the one made), the processors'
 	clearing accounts, and ERPNext's Proforma Invoice. Then what the shop's invoices need, set again on every
 	migrate, as the app depends on it: totals in grosze, VAT included in the shop's prices, and invoices that
-	take their orders' advances.
+	take their orders' advances. And amounts written as Polish documents write them, unless a person chose
+	another format.
 	"""
 	make_modes_of_payment()
 	for doctype in (SETTINGS, *(processor.settings_doctype for processor in PROCESSORS)):
@@ -46,6 +51,7 @@ def set_up() -> None:
 	disable_rounded_total()
 	include_vat_in_shop_prices()
 	set_invoice_defaults()
+	format_polish_amounts()
 
 
 def set_settings_defaults(doctype: str) -> None:
@@ -149,3 +155,25 @@ def set_invoice_defaults() -> None:
 			make_property_setter(
 				"Sales Invoice", fieldname, "default", value, "Text", validate_fields_for_doctype=False
 			)
+
+
+def format_polish_amounts() -> None:
+	"""
+	Amounts as Polish documents write them, 6 699,00 zł, in place of Frappe's format for Poland (6.699,00, the
+	symbol first), which the setup wizard sets: System Settings' number format, which the documents printed on
+	the server use, and the currency PLN's, which the desk uses. Only where Frappe's is still set, so a person's
+	choice stays.
+	"""
+	from frappe.core.doctype.system_settings.system_settings import clear_system_settings_cache
+
+	if (
+		frappe.db.get_single_value("System Settings", "country") == "Poland"
+		and frappe.db.get_single_value("System Settings", "number_format") == FRAPPES_POLISH_NUMBER_FORMAT
+	):
+		frappe.db.set_single_value("System Settings", "number_format", POLISH_NUMBER_FORMAT)
+		# What System Settings' on_update does: the default is what formats every number
+		frappe.db.set_default("number_format", POLISH_NUMBER_FORMAT)
+		clear_system_settings_cache()
+	pln = frappe.db.get_value("Currency", "PLN", ["number_format", "symbol_on_right"], as_dict=True)
+	if pln and pln.number_format in (None, "", FRAPPES_POLISH_NUMBER_FORMAT) and not pln.symbol_on_right:
+		frappe.db.set_value("Currency", "PLN", {"number_format": POLISH_NUMBER_FORMAT, "symbol_on_right": 1})

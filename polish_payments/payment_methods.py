@@ -16,6 +16,26 @@ SETTINGS = "Polish Payments Settings"
 # The Modes of Payment the app makes, plain like ERPNext's stock ones. The settings pages are preset to them.
 BANK_TRANSFER = "Przelew bankowy"
 PRZELEWY24 = "Przelewy24"
+# conduit's field of the gateway id on the Sales Order, written on create and on every pull
+GATEWAY_ID_FIELD = "woocommerce_payment_method_id"
+
+
+def has_stored_gateways() -> bool:
+	"""
+	Whether conduit keeps the gateway id on the Sales Order: an older conduit doesn't
+	"""
+	return frappe.get_meta("Sales Order").has_field(GATEWAY_ID_FIELD)
+
+
+def get_stored_gateway(sales_order) -> str | None:
+	"""
+	The gateway id conduit keeps on a Sales Order (a document or a row that has the field), or None when it
+	keeps none: an older conduit, an order not pulled since, or one placed without a gateway. The shop is read
+	for it then.
+	"""
+	if not has_stored_gateways():
+		return None
+	return cstr(sales_order.get(GATEWAY_ID_FIELD)).strip() or None
 
 
 def get_payment_method_map() -> dict[tuple[str, str], str]:

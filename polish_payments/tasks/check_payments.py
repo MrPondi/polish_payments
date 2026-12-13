@@ -35,7 +35,13 @@ from polish_payments.booking import (
 	get_unpayable_reason,
 	order_lock,
 )
-from polish_payments.payment_methods import SETTINGS, get_payment_method_map
+from polish_payments.payment_methods import (
+	GATEWAY_ID_FIELD,
+	SETTINGS,
+	get_payment_method_map,
+	get_stored_gateway,
+	has_stored_gateways,
+)
 from polish_payments.processors import (
 	NEEDS_REVIEW,
 	PAID,
@@ -115,7 +121,8 @@ def rollback():
 def get_orders_to_check(processors: dict[str, Processor]):
 	"""
 	(Sales Order, WooCommerce order, processor) of each unpaid Sales Order within the lookback whose order's
-	gateway maps to an enabled processor's Mode of Payment
+	gateway maps to an enabled processor's Mode of Payment. A Sales Order whose gateway conduit keeps, and maps
+	to none, isn't read from the shop; the others are, for the processors' meta and the gateway as it is now.
 	"""
 	method_map = get_payment_method_map()
 	servers = sorted({server for (server, _), mode in method_map.items() if mode in processors})
@@ -138,11 +145,16 @@ def get_orders_to_check(processors: dict[str, Processor]):
 			"grand_total",
 			"rounded_total",
 			"advance_paid",
+			*([GATEWAY_ID_FIELD] if has_stored_gateways() else []),
 		],
 		order_by="transaction_date asc, creation asc",
 	)
 	by_server = defaultdict(list)
 	for row in sales_orders:
+		if (gateway := get_stored_gateway(row)) and method_map.get((row.woocommerce_server, gateway)) not in (
+			processors
+		):
+			continue
 		if get_amount_owed(row) > 0 and not get_order_payments(row.name):
 			by_server[row.woocommerce_server].append(row)
 

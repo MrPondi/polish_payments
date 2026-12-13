@@ -1,9 +1,10 @@
 """
 A proforma for every bank transfer order (phase 1a). When the Sales Order of a shop's order is submitted, a job
-after commit reads the order's gateway through conduit and, when it maps to Polish Payments Settings' bank
+after commit takes the order's gateway (conduit's id on the Sales Order, else the shop's) and, when it maps to Polish Payments Settings' bank
 transfer Mode of Payment, makes a Proforma Invoice (ERPNext's own) of all its lines and submits it, which
 renders it with the default proforma print format ("Faktura proforma") and attaches the PDF. Once per Sales
-Order: another is made from ERPNext's own button on the Sales Order.
+Order: another is made from ERPNext's own button on the Sales Order. When the lines of a Sales Order still
+unpaid change after its proforma (conduit's Update Items), the proforma is cancelled and made again.
 
 It is emailed to the Sales Order's contact email only while `email_customers` is ticked, the site has a
 default outgoing Email Account and emails aren't muted; otherwise it is left for a person to send from its
@@ -13,13 +14,14 @@ form. A send that fails is logged and doesn't undo the proforma.
 import frappe
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import send_proforma_email
 from frappe.query_builder import Case
-from frappe.utils import add_days, cint, cstr, today
+from frappe.utils import add_days, cint, cstr, flt, today
 
 from polish_payments.booking import get_unpayable_reason, order_lock
 from polish_payments.payment_methods import (
 	SETTINGS,
 	get_bank_transfer_mode_of_payment,
 	get_payment_method_map,
+	get_stored_gateway,
 )
 from polish_payments.proforma_print import PRINT_FORMAT
 
@@ -29,9 +31,10 @@ UNPAID_AFTER_DAYS = 7
 
 def enqueue_proforma(doc, method=None) -> None:
 	"""
-	Sales Order on_submit: make its proforma after commit, when it may be a bank transfer order. The gateway
-	isn't on the Sales Order, so the job reads it from the shop. A WooCommerce Order Import books the orders
-	it submits, which need none.
+	Sales Order on_submit: make its proforma after commit, when it may be a bank transfer order: its gateway
+	maps to the bank transfer Mode of Payment, or, when conduit keeps none on the Sales Order, some gateway of
+	its shop does (the job reads the order's from the shop). A WooCommerce Order Import books the orders it
+	submits, which need none.
 	"""
 	if frappe.flags.woocommerce_order_import or not (
 		doc.get("woocommerce_server") and doc.get("woocommerce_id")
@@ -40,9 +43,15 @@ def enqueue_proforma(doc, method=None) -> None:
 	if not cint(frappe.db.get_single_value(SETTINGS, "make_proformas")):
 		return
 	bank_transfer = get_bank_transfer_mode_of_payment()
-	if not bank_transfer or not any(
+	if not bank_transfer:
+		return
+	method_map = get_payment_method_map()
+	if gateway := get_stored_gateway(doc):
+		if method_map.get((doc.woocommerce_server, gateway)) != bank_transfer:
+			return
+	elif not any(
 		server == doc.woocommerce_server and mode == bank_transfer
-		for (server, _gateway), mode in get_payment_method_map().items()
+		for (server, _gateway), mode in method_map.items()
 	):
 		return
 	frappe.enqueue(
@@ -69,20 +78,103 @@ def make_proforma(sales_order: str) -> str | None:
 	return proforma.name
 
 
+def enqueue_proforma_update(doc, method=None) -> None:
+	"""
+	Sales Order on_update_after_submit (Update Items, which conduit runs when the shop's order changes): make
+	its proforma again after commit, when the lines differ from those of its proforma
+	"""
+	if frappe.flags.woocommerce_order_import or not cint(
+		frappe.db.get_single_value(SETTINGS, "make_proformas")
+	):
+		return
+	proforma = get_replaceable_proforma(doc.name)
+	if not proforma or not proforma_differs(proforma, doc):
+		return
+	frappe.enqueue(
+		"polish_payments.tasks.proformas.remake_proforma",
+		queue="long",
+		job_id=f"polish_payments_proforma_update::{doc.name}",
+		deduplicate=True,
+		enqueue_after_commit=True,
+		sales_order=doc.name,
+	)
+
+
+def remake_proforma(sales_order: str) -> str | None:
+	"""
+	Background job: the proforma of a Sales Order whose lines changed, made again: the old one cancelled, a new
+	one of all its lines submitted, and emailed if the rules allow. Only while nothing pays the order, as a
+	customer who paid has used the old number. Its name, or None when none was made.
+	"""
+	with order_lock(sales_order):
+		doc = frappe.get_doc("Sales Order", sales_order)
+		old = get_replaceable_proforma(sales_order)
+		if not old or get_unpayable_reason(doc) or not proforma_differs(old, doc):
+			return None
+		old = frappe.get_doc("Proforma Invoice", old)
+		old.flags.ignore_permissions = True
+		old.cancel()
+		proforma = create_proforma(doc)
+		doc.add_comment(
+			"Info",
+			frappe._("Proforma {0} replaces {1}, as the order's lines changed").format(
+				frappe.bold(proforma.name), frappe.bold(old.name)
+			),
+		)
+	send_proforma(proforma.name, doc.contact_email)
+	return proforma.name
+
+
+def get_replaceable_proforma(sales_order: str) -> str | None:
+	"""
+	The proforma that is made again when the Sales Order's lines change: its only submitted one, of all its
+	lines by quantity, as the app makes them. Several, or one by amount, are a person's, left to them.
+	"""
+	proformas = frappe.get_all(
+		"Proforma Invoice",
+		filters={"sales_order": sales_order, "docstatus": 1},
+		fields=["name", "based_on"],
+		limit=2,
+	)
+	if len(proformas) == 1 and proformas[0].based_on == "Quantity":
+		return proformas[0].name
+	return None
+
+
+def proforma_differs(proforma: str, sales_order) -> bool:
+	"""
+	Whether a proforma's lines (each Sales Order line, its quantity and rate) and total aren't the Sales
+	Order's any more
+	"""
+	lines = {
+		row.so_detail: (flt(row.qty), flt(row.rate, 2))
+		for row in frappe.get_all(
+			"Proforma Invoice Item", filters={"parent": proforma}, fields=["so_detail", "qty", "rate"]
+		)
+	}
+	if lines != {row.name: (flt(row.qty), flt(row.rate, 2)) for row in sales_order.items}:
+		return True
+	grand_total = flt(frappe.db.get_value("Proforma Invoice", proforma, "grand_total"), 2)
+	# Set when its PDF is made
+	return bool(grand_total) and grand_total != flt(sales_order.grand_total, 2)
+
+
 def has_proforma(sales_order: str) -> bool:
 	return bool(frappe.db.exists("Proforma Invoice", {"sales_order": sales_order, "docstatus": 1}))
 
 
 def is_bank_transfer(sales_order) -> bool:
 	"""
-	Whether the Sales Order's order was placed with a gateway that maps to the bank transfer Mode of Payment,
-	as the shop says now
+	Whether the Sales Order's order was placed with a gateway that maps to the bank transfer Mode of Payment:
+	the gateway conduit keeps on the Sales Order, else as the shop says now
 	"""
 	from polish_payments.tasks.check_payments import load_orders
 
 	bank_transfer = get_bank_transfer_mode_of_payment()
 	if not bank_transfer:
 		return False
+	if gateway := get_stored_gateway(sales_order):
+		return get_payment_method_map().get((sales_order.woocommerce_server, gateway)) == bank_transfer
 	wc_order = load_orders(sales_order.woocommerce_server, [sales_order.woocommerce_id], []).get(
 		cstr(sales_order.woocommerce_id)
 	)
