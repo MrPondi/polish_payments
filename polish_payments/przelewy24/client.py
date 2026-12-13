@@ -2,15 +2,17 @@
 The client of Przelewy24's REST API (https://developers.przelewy24.pl/yaml/en_documentation_1.0.yaml), read
 only: it asks what became of a transaction, and never charges, refunds or changes anything.
 
-It takes Basic auth, the POS id and the panel's report key. A request that Przelewy24 turns away as busy (429),
-that fails (5xx) or whose connection drops is sent again, as conduit's WooCommerce client does
-(`get_retry_delay`). Failed requests, and all of them while the settings' Log All Requests is ticked, are kept
-as Integration Requests (service "Przelewy24"), written with `frappe.deferred_insert`, so a rolled-back job
-keeps its log.
+It takes Basic auth, the POS id and the panel's report key, through an httpx.Client of its own, whose way out
+is Przelewy24Transport. A request that Przelewy24 turns away as busy (429), that fails (5xx) or whose
+connection drops is sent again (`retries.get_retry_delay`, as conduit's WooCommerce client does). Failed
+requests, and all of them while the settings' Log All Requests is ticked, are kept as Integration Requests
+(service "Przelewy24"), written with `frappe.deferred_insert`, so a rolled-back job keeps its log. The report
+key, sent in the Authorization header, is never kept in them.
 
 It always asks Przelewy24's production, and nothing (a setting, the site's config, a flag) turns that off: the
 sandbox is asked only by the live tests (`polish_payments/tests/live`), under `frappe.flags.live_test`. Other
-tests mock Przelewy24, and a request one forgot to mock is refused, as is production under a live test.
+tests give the client an httpx.MockTransport, and a request of a client without one is refused, as is
+production under a live test.
 """
 
 import traceback
@@ -20,14 +22,14 @@ from typing import Self
 from urllib.parse import quote
 
 import frappe
-import requests
+import httpx
 from frappe import _
 from frappe.deferred_insert import deferred_insert
 from frappe.utils import cstr
 from frappe.utils.caching import request_cache
-from woocommerce_conduit.woocommerce.woocommerce_api import get_retry_delay
 
 from polish_payments.processors import ProcessorError
+from polish_payments.retries import get_retry_delay
 
 SERVICE = "Przelewy24"
 SETTINGS = "Przelewy24 Settings"
@@ -37,6 +39,8 @@ SANDBOX_URL = "https://sandbox.przelewy24.pl/api/v1/"
 TIMEOUT = 30
 # The most of an answer an Integration Request keeps
 LOGGED_RESPONSE_LENGTH = 64 * 1024
+# The request extension that carries the document a request is about, for its Integration Request
+REFERENCE = "polish_payments.reference"
 
 
 class Przelewy24Error(ProcessorError):
@@ -46,14 +50,27 @@ class Przelewy24Error(ProcessorError):
 
 
 class Przelewy24Client:
-	def __init__(self, pos_id: str, report_key: str, log_all_requests: bool = False):
+	def __init__(
+		self,
+		pos_id: str,
+		report_key: str,
+		log_all_requests: bool = False,
+		transport: httpx.BaseTransport | None = None,
+	):
+		"""
+		`transport` stands in for the network: tests give an httpx.MockTransport
+		"""
 		self.log_all_requests = bool(log_all_requests)
-		self.session = requests.Session()
-		self.session.auth = (cstr(pos_id).strip(), cstr(report_key).strip())
-		self.session.headers["Accept"] = "application/json"
+		self.http = httpx.Client(
+			auth=(cstr(pos_id).strip(), cstr(report_key).strip()),
+			headers={"Accept": "application/json"},
+			timeout=TIMEOUT,
+			follow_redirects=True,
+			transport=Przelewy24Transport(self, transport),
+		)
 
 	@classmethod
-	def from_settings(cls, settings=None) -> Self:
+	def from_settings(cls, settings=None, transport: httpx.BaseTransport | None = None) -> Self:
 		"""
 		A client with the credentials of Przelewy24 Settings, or of the form's unsaved copy
 		"""
@@ -62,7 +79,7 @@ class Przelewy24Client:
 		# The form sends a stored password masked
 		if not report_key or set(report_key) == {"*"}:
 			report_key = settings.get_password("report_key", raise_exception=False)
-		return cls(settings.pos_id, report_key or "", settings.log_all_requests)
+		return cls(settings.pos_id, report_key or "", settings.log_all_requests, transport)
 
 	@property
 	def base_url(self) -> str:
@@ -105,8 +122,8 @@ class Przelewy24Client:
 			)
 		return data
 
-	def read_json(self, response: requests.Response):
-		if not response.ok:
+	def read_json(self, response: httpx.Response):
+		if response.is_error:
 			raise Przelewy24Error(
 				_("Przelewy24 answered {0}: {1}").format(response.status_code, describe_error(response))
 			)
@@ -119,88 +136,110 @@ class Przelewy24Client:
 
 	def get(
 		self, path: str, reference_doctype: str | None = None, reference_name: str | None = None
-	) -> requests.Response:
-		url = self.base_url + path
+	) -> httpx.Response:
+		"""
+		Przelewy24's answer to a GET of the path, sent again while it is busy or failing
+		"""
+		try:
+			return self.http.get(
+				self.base_url + path, extensions={REFERENCE: (reference_doctype, reference_name)}
+			)
+		except httpx.HTTPError as error:
+			raise Przelewy24Error(_("Przelewy24 couldn't be reached: {0}").format(str(error))) from error
+
+
+class Przelewy24Transport(httpx.BaseTransport):
+	"""
+	The way out to Przelewy24: refuses a test that didn't mock it, sends a request again while
+	`get_retry_delay` says so, and keeps requests as Integration Requests
+	"""
+
+	def __init__(self, client: Przelewy24Client, transport: httpx.BaseTransport | None = None):
+		self.client = client
+		self.mocked = transport is not None
+		self.transport = transport or httpx.HTTPTransport()
+
+	def handle_request(self, request: httpx.Request) -> httpx.Response:
+		url = str(request.url)
 		# Tests mock Przelewy24: one that forgot to must not reach it. Live tests (tests/live) may reach its
 		# sandbox, never production
 		if frappe.in_test and frappe.flags.live_test:
 			if not url.startswith(SANDBOX_URL):
 				raise Przelewy24Error(f"Live tests must not call Przelewy24's production: {url}")
-		elif frappe.in_test and getattr(self.session.get, "__func__", None) is requests.Session.get:
+		elif frappe.in_test and not self.mocked:
 			raise Przelewy24Error(f"Tests must not call Przelewy24: {url}")
 		started = monotonic()
 		for attempt in count():
+			sent = monotonic()
 			try:
-				response = self.session.get(url, timeout=TIMEOUT)
-			except requests.RequestException as error:
-				retry_in = get_retry_delay("GET", attempt, started, error=error)
-				self.log_request(
-					url,
-					error=traceback.format_exc(),
-					retry_in=retry_in,
-					reference=(reference_doctype, reference_name),
-				)
+				response = self.transport.handle_request(request)
+				response.read()
+			except httpx.TransportError as error:
+				retry_in = get_retry_delay(request.method, attempt, started, error=error)
+				self.log(request, error=traceback.format_exc(), retry_in=retry_in)
 				if retry_in is None:
-					raise Przelewy24Error(_("Przelewy24 couldn't be reached: {0}").format(error)) from error
+					raise
 			else:
-				retry_in = get_retry_delay("GET", attempt, started, response=response)
-				if self.log_all_requests or not response.ok:
-					self.log_request(
-						url,
-						response=response,
-						retry_in=retry_in,
-						reference=(reference_doctype, reference_name),
-					)
+				retry_in = get_retry_delay(request.method, attempt, started, response=response)
+				if self.client.log_all_requests or response.is_error:
+					self.log(request, response, retry_in=retry_in, elapsed=monotonic() - sent)
 				if retry_in is None:
 					return response
+				response.close()
 			sleep(retry_in)
 		raise AssertionError("unreachable")
 
-	def log_request(
+	def close(self) -> None:
+		self.transport.close()
+
+	def log(
 		self,
-		url: str,
-		response: requests.Response | None = None,
+		request: httpx.Request,
+		response: httpx.Response | None = None,
 		error: str | None = None,
 		retry_in: float | None = None,
-		reference: tuple[str | None, str | None] = (None, None),
+		elapsed: float | None = None,
 	) -> None:
 		"""
-		Keep a request as an Integration Request. A transaction Przelewy24 doesn't know (404) is an answer, not
-		a failure.
+		Keep a request as an Integration Request, without its headers, which hold the report key. A transaction
+		Przelewy24 doesn't know (404) is an answer, not a failure.
 		"""
 		if frappe.in_test:
 			return
-		failed = bool(error) or (response is not None and not response.ok and response.status_code != 404)
-		if response is not None and not response.ok and not error:
-			error = f"{response.status_code} {response.reason or ''}".strip()
+		url = str(request.url)
+		failed = bool(error) or (response is not None and response.is_error and response.status_code != 404)
+		if response is not None and response.is_error and not error:
+			error = f"{response.status_code} {response.reason_phrase or ''}".strip()
 		if retry_in is not None:
 			error = f"{error}\nSent again in {retry_in:.1f} s"
-		elapsed = f" ({response.elapsed.total_seconds():.2f} s)" if response is not None else ""
+		took = f" ({elapsed:.2f} s)" if elapsed is not None else ""
+		description = f"{request.method} {url.removeprefix(self.client.base_url)}{took}"
+		reference_doctype, reference_name = request.extensions.get(REFERENCE) or (None, None)
 		deferred_insert(
 			"Integration Request",
 			[
 				{
 					"integration_request_service": SERVICE,
-					"request_description": f"GET {url.removeprefix(self.base_url)}{elapsed}"[:140],
+					"request_description": description[:140],
 					"url": url,
 					"output": response.text[:LOGGED_RESPONSE_LENGTH] if response is not None else None,
 					"error": error,
 					"status": "Failed" if failed else "Completed",
-					"reference_doctype": reference[0],
-					"reference_docname": reference[1],
+					"reference_doctype": reference_doctype,
+					"reference_docname": reference_name,
 				}
 			],
 		)
 
 
-def describe_error(response: requests.Response) -> str:
+def describe_error(response: httpx.Response) -> str:
 	"""
 	The error Przelewy24 gives in its answer, else the answer
 	"""
 	try:
 		body = response.json()
 	except ValueError:
-		return response.text[:500] or response.reason or ""
+		return response.text[:500] or response.reason_phrase or ""
 	if isinstance(body, dict) and body.get("error"):
 		return cstr(body["error"])[:500]
 	return response.text[:500]
