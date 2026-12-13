@@ -7,14 +7,17 @@ from erpnext.accounts.doctype.sales_taxes_and_charges_template.sales_taxes_and_c
 )
 from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 from frappe.tests import IntegrationTestCase
-from frappe.utils import today
+from frappe.utils import fmt_money, today
 
 from polish_payments.booking import book_advance_payment
 from polish_payments.install import (
+	FRAPPES_POLISH_NUMBER_FORMAT,
 	INVOICE_DEFAULTS,
+	POLISH_NUMBER_FORMAT,
 	before_install,
 	disable_rounded_total,
 	enable_proformas,
+	format_polish_amounts,
 	include_vat_in_shop_prices,
 	set_invoice_defaults,
 	set_settings_defaults,
@@ -281,3 +284,38 @@ class TestShopInvoiceSetup(IntegrationTestCase):
 			order_by="idx",
 		)
 		return [(row.charge_type, row.included_in_print_rate) for row in rows]
+
+
+class TestPolishAmounts(IntegrationTestCase):
+	def setUp(self):
+		frappe.db.savepoint("polish_amounts")
+		self.addCleanup(frappe.db.rollback, save_point="polish_amounts")
+		self.addCleanup(frappe.clear_cache)
+		self.country = frappe.db.get_single_value("System Settings", "country")
+		self.number_format = frappe.db.get_default("number_format")
+		self.addCleanup(lambda: frappe.db.set_default("number_format", self.number_format))
+
+	def set_formats(self, number_format, pln_format, symbol_on_right=0):
+		frappe.db.set_single_value("System Settings", {"country": "Poland", "number_format": number_format})
+		frappe.db.set_default("number_format", number_format)
+		frappe.db.set_value(
+			"Currency", "PLN", {"number_format": pln_format, "symbol_on_right": symbol_on_right}
+		)
+		frappe.clear_cache()
+
+	def test_frappes_format_for_poland_becomes_how_polish_documents_write_amounts(self):
+		self.set_formats(FRAPPES_POLISH_NUMBER_FORMAT, FRAPPES_POLISH_NUMBER_FORMAT)
+		format_polish_amounts()
+		frappe.clear_cache()
+		self.assertEqual(frappe.db.get_single_value("System Settings", "number_format"), POLISH_NUMBER_FORMAT)
+		self.assertEqual(
+			frappe.db.get_value("Currency", "PLN", ["number_format", "symbol_on_right"]),
+			(POLISH_NUMBER_FORMAT, 1),
+		)
+		self.assertEqual(fmt_money(6699, precision=2, currency="PLN"), "6 699,00 zł")
+
+	def test_a_format_a_person_chose_stays(self):
+		self.set_formats("#,###.##", "#,###.##", symbol_on_right=1)
+		format_polish_amounts()
+		self.assertEqual(frappe.db.get_single_value("System Settings", "number_format"), "#,###.##")
+		self.assertEqual(frappe.db.get_value("Currency", "PLN", "number_format"), "#,###.##")

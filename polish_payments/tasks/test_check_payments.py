@@ -7,7 +7,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
 from polish_payments.install import set_up
-from polish_payments.payment_methods import PRZELEWY24, SETTINGS
+from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
 from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.client import Przelewy24Error
 from polish_payments.tasks import check_payments
@@ -299,6 +299,25 @@ class TestPickingOrders(CheckCase):
 			"7001_abc", reference_name=asked.name
 		)
 		self.assertFalse(self.get_confirmation(old.name))
+
+	def test_an_order_whose_stored_gateway_is_no_processors_is_not_read_from_the_shop(self):
+		if not has_stored_gateways():
+			self.skipTest("this conduit keeps no gateway id on the Sales Order")
+		asked = self.add_order(woocommerce_id=7001)
+		asked.db_set(GATEWAY_ID_FIELD, "przelewy24")
+		transfer = self.add_order(woocommerce_id=7002, wc_order=make_wc_order(payment_method="bacs"))
+		transfer.db_set(GATEWAY_ID_FIELD, "bacs")
+		read = []
+		load_orders = check_payments.load_orders
+
+		def record(server, ids, meta_keys):
+			read.extend(str(i) for i in ids)
+			return load_orders(server, ids, meta_keys)
+
+		with patch.object(check_payments, "load_orders", side_effect=record):
+			check_payments.check_payments()
+		self.assertEqual(read, ["7001"])
+		self.assert_booked(asked.name)
 
 	def test_a_disabled_processor_is_not_asked(self):
 		self.add_order()

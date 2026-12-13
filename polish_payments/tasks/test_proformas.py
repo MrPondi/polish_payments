@@ -1,13 +1,22 @@
+import json
 from unittest.mock import patch
 
 import frappe
+from erpnext.controllers.accounts_controller import update_child_qty_rate
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import ProformaInvoice
 from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, today
 
 from polish_payments.install import set_up
-from polish_payments.payment_methods import BANK_TRANSFER, PRZELEWY24, SETTINGS, get_bank_group
+from polish_payments.payment_methods import (
+	BANK_TRANSFER,
+	GATEWAY_ID_FIELD,
+	PRZELEWY24,
+	SETTINGS,
+	get_bank_group,
+	has_stored_gateways,
+)
 from polish_payments.proforma_print import PRINT_FORMAT, fmt, format_iban, get_proforma_details
 from polish_payments.tasks import check_payments, proformas
 from polish_payments.tests.fixtures import (
@@ -120,6 +129,37 @@ class TestEnqueueProforma(ProformaCase):
 		settings.save()
 		proformas.enqueue_proforma(self.add_order())
 		self.enqueue.assert_not_called()
+
+
+class TestStoredGateway(ProformaCase):
+	"""
+	The gateway id conduit keeps on the Sales Order, which spares reading the shop
+	"""
+
+	def setUp(self):
+		super().setUp()
+		if not has_stored_gateways():
+			self.skipTest("this conduit keeps no gateway id on the Sales Order")
+
+	def add_stored_order(self, gateway, woocommerce_id=7101):
+		sales_order = make_sales_order(woocommerce_id=woocommerce_id, transaction_date=ORDER_DATE)
+		sales_order.db_set(GATEWAY_ID_FIELD, gateway)
+		return sales_order
+
+	def test_a_bank_transfer_gets_its_proforma_without_reading_the_shop(self):
+		sales_order = self.add_stored_order("bacs")
+		proformas.enqueue_proforma(sales_order)
+		self.enqueue.assert_called_once()
+		# The shop doesn't list it, and isn't asked
+		self.assertTrue(proformas.make_proforma(sales_order.name))
+		check_payments.load_orders.assert_not_called()
+
+	def test_another_gateway_is_not_enqueued(self):
+		sales_order = self.add_stored_order("przelewy24")
+		proformas.enqueue_proforma(sales_order)
+		self.enqueue.assert_not_called()
+		self.assertIsNone(proformas.make_proforma(sales_order.name))
+		check_payments.load_orders.assert_not_called()
 
 
 class TestMakeProforma(ProformaCase):
@@ -310,3 +350,64 @@ class TestPrintFormat(ProformaCase):
 class TestFormatIban(IntegrationTestCase):
 	def test_groups_of_four(self):
 		self.assertEqual(format_iban(" pl61 1090101400000712 19812874"), "PL61 1090 1014 0000 0712 1981 2874")
+
+
+class TestRemakeProforma(ProformaCase):
+	def change_lines(self, sales_order, qty=2):
+		"""
+		Update Items, as conduit runs it when the shop's order changes
+		"""
+		row = sales_order.items[0]
+		trans_items = [
+			{
+				"docname": row.name,
+				"item_code": row.item_code,
+				"qty": qty,
+				"rate": row.rate,
+				"delivery_date": row.delivery_date,
+				"warehouse": row.warehouse,
+				"uom": row.uom,
+				"conversion_factor": row.conversion_factor,
+			}
+		]
+		update_child_qty_rate("Sales Order", json.dumps(trans_items, default=str), sales_order.name)
+		sales_order.reload()
+		return sales_order
+
+	def test_changed_lines_make_the_proforma_again(self):
+		sales_order = self.add_order()
+		old = proformas.make_proforma(sales_order.name)
+		self.change_lines(sales_order)
+		self.assertIn(
+			"polish_payments.tasks.proformas.remake_proforma",
+			[call.args[0] for call in self.enqueue.call_args_list],
+		)
+		new = proformas.remake_proforma(sales_order.name)
+		self.assertEqual(self.get_proformas(sales_order.name), [new])
+		self.assertEqual(frappe.db.get_value("Proforma Invoice", old, "docstatus"), 2)
+		self.assertEqual(frappe.get_doc("Proforma Invoice", new).items[0].qty, 2)
+		# Once made again, it matches
+		self.assertIsNone(proformas.remake_proforma(sales_order.name))
+
+	def test_unchanged_lines_keep_the_proforma(self):
+		sales_order = self.add_order()
+		proformas.make_proforma(sales_order.name)
+		self.enqueue.reset_mock()
+		proformas.enqueue_proforma_update(sales_order)
+		self.enqueue.assert_not_called()
+
+	def test_a_paid_order_keeps_its_proforma(self):
+		sales_order = self.add_order()
+		old = proformas.make_proforma(sales_order.name)
+		self.change_lines(sales_order)
+		frappe.db.set_value("Sales Order", sales_order.name, "advance_paid", 100)
+		self.assertIsNone(proformas.remake_proforma(sales_order.name))
+		self.assertEqual(self.get_proformas(sales_order.name), [old])
+
+	def test_a_persons_proformas_are_left_to_them(self):
+		sales_order = self.add_order()
+		proformas.make_proforma(sales_order.name)
+		proformas.create_proforma(sales_order)
+		self.change_lines(sales_order)
+		self.assertIsNone(proformas.remake_proforma(sales_order.name))
+		self.assertEqual(len(self.get_proformas(sales_order.name)), 2)
