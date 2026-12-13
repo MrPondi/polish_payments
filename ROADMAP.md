@@ -84,8 +84,8 @@ Only **proforma transfers** are taken from a statement: deposits whose title nam
 - **For each proforma transfer**, in order:
   1. Its transaction id is registered (a Payment Entry that isn't cancelled carries it): nothing is booked. Its Bank Transaction is made if missing and reconciled with that Payment Entry.
   2. **Booked by hand already:** the proforma's Sales Order has a submitted Payment Entry received on the PKO Bank Account's account, for the deposit's amount, that no Bank Transaction is reconciled with yet: nothing is booked: the transfer's Bank Transaction is reconciled with that Payment Entry, and the transaction id is written into its `reference_no`, so it is in order and in the registry like any other (step 1 finds it from then on). ERPNext doesn't let `reference_no` change after submit, but it books nothing, so it is written with `frappe.db.set_value`, and a comment on the Payment Entry says what it held before and which statement set it. Never make the field editable after submit for everyone (a Property Setter) to do this.
-  3. Its proforma's Sales Order is unpaid (submitted, not Closed or Completed, `advance_paid` below `grand_total`) and the deposit is at most what is still to pay: **booked**. A Payment Entry from the Customer, an advance on the Sales Order (`get_payment_entry("Sales Order", …)`), received on the PKO Bank Account's account, for the deposit, dated the bank's date, `reference_no` the transaction id, `mode_of_payment` the map's; submitted. A deposit below the total books part of it, and the Sales Order stays partly paid.
-  4. Otherwise (a deposit above what is still to pay, a Sales Order paid already, cancelled or closed, a number that names no proforma): **waits for a person**, with the reason, on the import's log and the Bank Transaction.
+  3. Its proforma's Sales Order still owes something (submitted, not Closed or Completed, `advance_paid` below its total, paid by nothing but earlier proforma transfers of its own): **booked**. A Payment Entry from the Customer, an advance on the Sales Order (`get_payment_entry("Sales Order", …)`), received on the PKO Bank Account's account, for the whole deposit, dated the bank's date, `reference_no` the transaction id, `mode_of_payment` the map's; submitted. A deposit below what is owed books part of it, and the Sales Order stays partly paid until a later proforma transfer completes it. A deposit above it is booked whole: the order's part allocated to it, the rest an unallocated advance of the Customer's, for a person to refund (decided). A transfer that reaches or passes what is owed makes the order's invoice (Invoices once an order is paid in full). This widens `book_advance_payment`, which refuses more than is owed, and `get_unpayable_reason`, which refuses any order with a payment, for proforma transfers only.
+  4. Otherwise (a Sales Order paid already, or paid in part some other way, cancelled or closed, a number that names no proforma): **waits for a person**, with the reason, on the import's log and the Bank Transaction.
   - A submitted **Bank Transaction** holds each proforma transfer (title in `description`, the payer in `bank_party_name`, `bank_party_iban`, `bank_party_account_number`, the transaction id in `transaction_id`), reconciled with its Payment Entry (ERPNext's `reconcile_vouchers`). Bank Transaction's `transaction_id` isn't unique in ERPNext, so the import checks it itself.
 - All under conduit's lock of the order (Frappe's `filelock` with the name `SynchroniseSalesOrder.get_lock_name` gives), so a pull that cancels or amends the Sales Order doesn't race the booking.
 
@@ -134,12 +134,29 @@ Every sale to a buyer without a NIP is registered on the fiscal printer (a recei
 
 ### Making the invoice
 
-- **When.** Once a Sales Order is paid in full, by the Payment Entries this app books (an advance against the order), the app makes its Sales Invoice, which takes them. Never before: an order paid in part gets no invoice yet.
-- **Company or person: the NIP on the WooCommerce order** (decided). The app writes it onto the invoice, as its `tax_id`, and that field is what every later step tests. In Polish law an invoice without the buyer's NIP is not a company's, so one made by hand without it is a consumer's.
+- **When** (decided): once a booking of this app's leaves the Sales Order paid in full, the app makes its Sales Invoice, which takes the advances. Never before: an order paid in part gets no invoice yet.
+  - **Przelewy24:** always, as its check books only the whole order.
+  - **Bank transfer:** when the proforma transfer, with what the order had before, reaches or passes its total (phase 2: a transfer above the total is booked whole, the surplus an unallocated advance of the Customer's for a person to refund; one below it is booked, and the order is invoiced by the transfer that completes it).
+  - **Credit Agricole:** on the accepted application (S60), whose credit pays the order.
+  - Made by a job after the booking's commit (the Sales Order's name, `long`, `job_id` + `deduplicate`), under the order's lock, so an invoice that fails never undoes the payment: it is logged, and a person makes it from the Sales Order. The job makes none when the order is owed anything, or has an invoice already (conduit's `get_order_invoices`, drafts included).
+- **Its advances.** The invoice is made with ERPNext's `make_sales_invoice` and `allocate_advances_automatically` ticked, so it takes the Payment Entries of the order (`_set_advances`). The app also makes it the default of every new Sales Invoice (Site setup, below), so one a person makes from the Sales Order takes them too: on a fresh site it is off, and ERPNext's mapper then takes no advance.
+- **Company or person: the NIP on the WooCommerce order** (decided). conduit gives the order's Customer the NIP of the order when it creates the Sales Order, and ERPNext fetches the Customer's `tax_id` onto the Sales Order and onto the invoice (on every save: the field is read-only and fetched, so the app never writes it). The invoice's `tax_id` is what every later step tests. In Polish law an invoice without the buyer's NIP is not a company's, so one made by hand without it is a consumer's.
+- **A regular VAT invoice** (decided), not an advance invoice: the order is paid in full when it is made.
+- **Its lines are the receipt's.** Shipping is on lines of the order (decided; conduit books it as a charge today, see Changes asked of woocommerce_conduit): taxed at the goods' rates by their share of the order, as conduit splits it now, with one shipping line per VAT rate, so the invoice shows how it is taxed, its items add up to its total, and the receipt is its items.
   - **With a NIP**, the invoice is submitted at once.
   - **Without**, while the switch is on, it is kept as a draft, for staff to submit when the fiscal printer is on: submitting prints its receipt (Fiscal receipts, below). With the switch off, it is submitted at once.
-- **Dated when submitted** (decided): every invoice takes the date and time it is submitted, not the payment's; a consumer's takes its receipt's.
+- **Dated when submitted** (decided): every Sales Invoice of the site, this app's or a person's, whatever the switch, takes the date and time it is submitted, not the payment's; a consumer's takes its receipt's. Invoices haven't been backdated since KSeF started. The one exception is conduit's WooCommerce Order Import (`frappe.flags.woocommerce_order_import`), which dates the old orders it imports when they were paid: those are for lookup only.
 - **conduit's Order Import** makes and submits an invoice at payment today (`make_invoice`), a consumer's with no receipt. It must not invoice once the switch is on (Changes asked of woocommerce_conduit).
+
+### Site setup
+
+The settings a shop's invoices need are the app's to make (decided), on install and after every migrate, as it makes its Modes of Payment (`install.set_up`). Today they are manual steps of development/CLAUDE.md's "Setting up a new site", which then points here.
+
+- **Disable Rounded Total**, in Global Defaults, so a document keeps its grosze and the payments match its total (what `describe_rounding` warns of today).
+- **VAT included in the rates.** On the Sales Taxes and Charges Template of each WooCommerce Server (`sales_taxes_and_charges_template`), "Is this Tax included in Basic Rate?" (`included_in_print_rate`) ticked on its VAT rows (`get_vat_rows`, conduit's `tasks/taxes.py`, which reads the first of them as `prices_include_tax`), as the shop's prices are gross.
+- **Advances taken by every new Sales Invoice:** `allocate_advances_automatically` ticked by default (a Property Setter), so an invoice made from a paid Sales Order, by the app or a person, takes its Payment Entries.
+
+The tests' fixtures keep ticking `disable_rounded_total` on their own Sales Orders, as a test can't count on the site's.
 
 ### The switch
 
@@ -183,7 +200,7 @@ Every sale to a buyer without a NIP is registered on the fiscal printer (a recei
   - the last failure's category (invalid invoice, printer failed, not tried), which posnet_connector's banner shows;
   - the exchange with the printer at the last attempt, as the connector logged it (a long text field: the log is on the invoice too).
 - **How Submit prints, exactly once.** The printing happens inside the submit's own transaction, so a rollback must not lose a receipt that was printed:
-  - **Every invoice is dated when it is submitted** (decided): `before_submit` sets its posting date and time to now (`set_posting_time`). A consumer invoice is dated when its receipt prints, as the receipt comes first: the Printed answer carries the receipt's date and time, and the invoice takes them (a receipt of another date throws, as The clock says). On a draft that is already Printed (below), it takes the receipt's date, time and number instead, and nothing prints.
+  - **Every invoice is dated when it is submitted** (decided): a `before_validate` hook that acts only for the submit (`doc._action == "submit"`) unticks `set_posting_time`, so ERPNext's own `validate_posting_time` (in its `validate`, which a `validate` hook would run after) dates it now, before the due dates and payment schedule are worked out from it; in `before_submit` they would already be set from the earlier date. An amendment is dated so too, though ERPNext ticks `set_posting_time` on one. A consumer invoice is dated when its receipt prints, as the receipt comes first: the Printed answer carries the receipt's date and time, and the invoice takes them (a receipt of another date throws, as The clock says). On a draft that is already Printed (below), it takes the receipt's date, time and number instead, and nothing prints.
   - `on_submit` prints last, after ERPNext's own `on_submit` has made the GL and stock entries, so most failures happen before anything prints. Just before printing, it sets a marker in Redis (`frappe.cache`) that no DB rollback undoes.
   - **The receipt prints:** its fields are written on the invoice in the same transaction. A `frappe.db.after_rollback` callback (Frappe 16: it runs after a full rollback, in a fresh transaction) is queued with them. If anything after the print fails, the rollback undoes the submit, and the callback writes the same fields onto the draft and commits. The invoice is then a draft with `fiscal_status` Printed. The next Submit doesn't print it again, and its lines and totals can no longer change. Both the form's Submit and the bulk loop roll back in full, not to a savepoint, so the callback runs.
   - **The printer fails:** `on_submit` throws, and the submit rolls back. For Refused or Uncertain, the `after_rollback` callback writes the status, the failure's category and the reason onto the draft. For Offline, and for an invoice not tried, it writes only the category and the message: the invoice stays Pending.
@@ -196,15 +213,41 @@ Every sale to a buyer without a NIP is registered on the fiscal printer (a recei
 - **The clock.** Before printing, check that the printer's clock agrees with the server's, as the invoice takes the receipt's date. A submit that runs past midnight between the two dates throws, and the next Submit uses the receipt's date.
 - **This app owns the rule and the state; a connector app talks to the printer.** posnet_connector (an app of its own, which depends on this one) implements the hook `fiscal_printer`. This app knows no printer. With no connector installed, a Pending invoice can't be submitted.
 - **Where the printer is.** The old finance program does the printing today, through InsERT's Menedżer Urządzeń Zewnętrznych. ERPNext reaches the printer by IP, as it runs on the same network.
-- **The hook** takes one invoice at a time, as plain data: the company (which says the printer), the lines (name, quantity, gross unit price, gross amount, VAT rate %, discount), the payments (Mode of Payment, amount), and the total. It answers with one of four outcomes, each with the exchange's log (the invoice's log field):
+- **The hook** takes one invoice at a time, as plain data: the company (which says the printer), the lines (the invoice's items, shipping among them: name, quantity, gross unit price, gross amount, VAT rate %, discount), the payments (Mode of Payment, amount), and the total. It answers with one of four outcomes, each with the exchange's log (the invoice's log field):
   - **Printed**, with the receipt's number, its date and time, and the printer's unique number;
   - **Offline**: it couldn't connect, so nothing was sent;
   - **Refused**: nothing was printed, with the reason and its category: the connector's own check refused the invoice before sending (invalid invoice, no code), or the printer rejected the receipt and cancelled it (printer failed, its code and message);
   - **Uncertain**: the connection was lost after the receipt began, and its outcome couldn't be read back.
 - **The receipt's payments are the invoice's advances** (decided). The shop's invoices aren't POS invoices and have no payments table: the money is on this app's Payment Entries, which the invoice takes as advances. Each allocated advance is a payment of the receipt, by its Payment Entry's Mode of Payment, which posnet_connector maps to the printer's payment type. So every Payment Entry the app books must carry the Mode of Payment the money came by.
-- **The hook is agreed first.** posnet_connector is built against it, so it can start as soon as its data is settled. Still to settle:
-  - its exact shape: the function's arguments and keys, the answer's, and how this app finds the connector (`frappe.get_hooks("fiscal_printer")`, the last app's);
-  - the outcome of the printer's clock disagreeing, and of the printer being busy (its lock held): probably Refused and Offline, both "printer failed".
+- **The hook is agreed first.** posnet_connector is built against it, so it can start as soon as its data is settled. Its shape, agreed with the user (2026-12-13); posnet_connector's ROADMAP.md copies it, and both change together:
+
+  ```python
+  # posnet_connector's hooks.py; this app calls the last app's: frappe.get_hooks("fiscal_printer")[-1]
+  fiscal_printer = "posnet_connector.receipt.print_receipt"
+
+  def print_receipt(receipt: dict) -> dict: ...
+
+  receipt = {
+  	"invoice": "ACC-SINV-2027-00012",  # for the connector's lock and log only
+  	"company": "Prestige Garden",  # says which printer
+  	"currency": "PLN",  # any other: Refused, invalid invoice
+  	"lines": [  # the invoice's items, shipping included (a line per VAT rate)
+  		{"name": "Robot koszący …", "qty": 1.0, "rate": 6699.0, "amount": 6699.0, "discount": 0.0, "vat_rate": 23.0},
+  	],
+  	"payments": [{"mode_of_payment": "Przelewy24", "amount": 6699.0}],  # the allocated advances
+  	"total": 6699.0,  # the invoice's grand total
+  }
+  answer = {
+  	"outcome": "Printed",  # or "Offline", "Refused", "Uncertain"
+  	"receipt_no": "…", "printed_at": datetime,  # Poland's time, naive; Printed only
+  	"printer_id": "…",  # the printer's unique number; Printed only
+  	"category": "invalid_invoice",  # or "printer_failed"; Refused only
+  	"code": None, "message": "…",  # the printer's code and message, or the connector's reason
+  	"log": "…",  # the exchange, kept on the invoice
+  }
+  ```
+
+  Amounts are gross, in the invoice's currency, rounded to the grosz; `rate` × `qty` − `discount` is `amount`, and the lines' amounts add up to `total`, as do the payments'. An invoice with charges besides its VAT rows in its taxes table (one made before conduit puts shipping on lines) is Refused as invalid by this app, before the hook. The printer's clock disagreeing with the server's is Refused, printer failed; the printer busy (its lock held past the wait) is Offline.
 - **A dropped connection is retried; an unreachable printer isn't.**
   - Before a receipt begins, a failed connection or an unanswered status query means Offline.
   - Once a receipt has begun, the connector reconnects a few times within a minute and reads the outcome from the printer.
@@ -222,7 +265,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 ## Later
 
 - **The processors' payouts and commissions.** Przelewy24 pays the shop's balance out to PKO on request or monthly (its batches: `GET /api/v1/report/history?type=batch`, `GET /api/v1/report/batch/details`, with the `fee` of each transaction); Credit Agricole pays the day after, one transfer for every customer accepted. Each payout would move its orders' money from the processor's clearing account to PKO, book what the processor kept, and be reconciled with the payout on the statement, which phase 2 leaves out today. Until then people book the payouts by hand (an Internal Transfer from the clearing account to PKO). Each Payment Confirmation already keeps its transaction's fee (Przelewy24's `fee`), and the workspace's Processor Fees card adds them up, so the commission of a payout can be checked against them, but nothing books them yet.
-- **Advance invoice when paid** (faktura zaliczkowa). Polish VAT is due when an advance comes in (art. 19a ust. 8), so a payment booked before delivery may need a VAT invoice of the advance, and the final invoice then takes it. ERPNext has the parts (Advance Taxes and Charges on a Payment Entry, Company's `book_advance_payments_in_separate_party_account`), the accountant decides how. An order is invoiced once paid in full (Invoices once an order is paid in full), so this concerns only the payments that leave an order part-paid. Sending invoices to KSeF is `ksef_bridge`'s, not this app's (its phase 4).
+- **Advance invoice when paid** (faktura zaliczkowa). Polish VAT is due when an advance comes in (art. 19a ust. 8), so a payment booked before delivery may need a VAT invoice of the advance, and the final invoice then takes it. ERPNext has the parts (Advance Taxes and Charges on a Payment Entry, Company's `book_advance_payments_in_separate_party_account`), the accountant decides how. An order is invoiced once paid in full (Invoices once an order is paid in full), as a regular VAT invoice (decided), so this concerns only the payments that leave an order part-paid. Sending invoices to KSeF is `ksef_bridge`'s, not this app's (its phase 4).
 - **Refunds:** Przelewy24's status 3, Credit Agricole's withdrawals after S60, and transfers back to customers are left to people. Booking them waits until they are frequent: the shop has made no WooCommerce refund since 2025 (conduit's ROADMAP).
 - **Statements without a person:** PKO's API or a scheduled export instead of uploading files, once the import is trusted.
 - **Credit Agricole's push:** the bank can call the shop when a status changes (`applicationStatusModified`, or a POST answered `OK`) instead of being asked hourly. Needs a public endpoint and the bank's configuration; hourly is enough for now.
@@ -230,6 +273,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 ## Changes asked of woocommerce_conduit
 
 - **The gateway id on the Sales Order.** Conduit keeps the gateway's title in `woocommerce_payment_method`, and its id only when the title is too long. Titles are renamed, and two cheque titles name one gateway, so this app's map is keyed by id. A `woocommerce_payment_method_id` field (Data, read-only, no-copy, written on create and on every pull like the title) would let this app pick a gateway's Sales Orders from the database: the proforma on submit (phase 1a), the orders to check (phase 3), without reading the shop for it. Until it exists, the id is read from the WooCommerce order (`load_records` with `payment_method`). Conduit maps nothing itself: the map stays where it is used, here. Small, in conduit's `custom_fields.py` and `sync_sales_orders.py` (`get_payment_method`). With it, the map would also say which orders are this app's without reading the shop.
+- **Shipping as a line of the order** (decided). conduit books shipping as Actual charges on the freight account, its VAT split across the goods' rates (`build_charges`, `split_vat_by_share`), or through a Shipping Rule. It should be on lines of the Sales Order instead: a shipping Item (a service, not stocked), taxed as now at the goods' rates by their share of the order (`get_vat_shares`), so one line per VAT rate, each with that rate's Item Tax Template, together what the shop charged. Then an invoice's items add up to its total, and its fiscal receipt and KSeF invoice show the shipping, and how it is taxed, as lines. Whether fees go the same way, and how the Shipping Method Map and its Shipping Rules fit, are conduit's to settle with the user.
 - **No invoices from the Order Import while this app invoices.** conduit's WooCommerce Order Import makes and submits an order's invoice at payment (`make_invoice`), which would skip a consumer's receipt. Once a company's invoicing switch is on (Invoices once an order is paid in full), it must not invoice: either its sync is turned off, or it refuses to invoice while the switch is on (a soft check, as conduit doesn't depend on this app).
 
 ## Open questions
@@ -242,7 +286,6 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 - **Fiscal receipts, for the accountant:**
   - How soon after a sale (its payment) must the receipt be printed, when the printer is turned on only now and then? The daily report is due for each day with sales.
   - Returns never go through the printer (decided): where is the register of returns kept, which lowers the printer's turnover?
-
 ## Not planned
 
 - **KSeF.** The invoices received in KSeF, and later sending the company's own, are `ksef_bridge`'s, an app of its own beside this one: purchase invoices, not the shop's payments, and it needs ERPNext alone.
