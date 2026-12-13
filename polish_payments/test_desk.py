@@ -66,9 +66,14 @@ class TestPaymentCards(IntegrationTestCase):
 		card = frappe.get_doc("Number Card", card_name)
 		return int(get_result(card.as_dict(), card.filters_json))
 
-	def add_confirmation(self, status):
+	def add_confirmation(self, status, fee=0):
 		frappe.get_doc(
-			{"doctype": "Payment Confirmation", "name": frappe.generate_hash(length=12), "status": status}
+			{
+				"doctype": "Payment Confirmation",
+				"name": frappe.generate_hash(length=12),
+				"status": status,
+				"fee": fee,
+			}
 		).db_insert()
 
 	def test_they_count_the_confirmations_for_a_person(self):
@@ -79,5 +84,22 @@ class TestPaymentCards(IntegrationTestCase):
 				self.add_confirmation(status)
 			self.assertEqual(self.count("Payments to Review"), before["Payments to Review"] + 2)
 			self.assertEqual(self.count("Refused Payments"), before["Refused Payments"] + 1)
+		finally:
+			frappe.db.rollback(save_point="payment_cards")
+
+	def test_processor_fees_add_up_what_the_processors_kept_of_the_booked_payments(self):
+		frappe.db.savepoint("payment_cards")
+		try:
+			card = frappe.get_doc("Number Card", "Processor Fees")
+			before = float(get_result(card.as_dict(), card.filters_json) or 0)
+			for status, fee in (
+				("Booked", 85.73),
+				("Booked", 131.52),
+				("Needs Review", 19.67),
+				("Waiting", 0),
+			):
+				self.add_confirmation(status, fee)
+			after = float(get_result(card.as_dict(), card.filters_json) or 0)
+			self.assertAlmostEqual(after - before, 217.25)
 		finally:
 			frappe.db.rollback(save_point="payment_cards")

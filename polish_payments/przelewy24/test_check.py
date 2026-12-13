@@ -10,7 +10,12 @@ from frappe.utils import add_days, get_system_timezone, getdate, today
 
 from polish_payments.processors import NEEDS_REVIEW, PAID, WAITING
 from polish_payments.przelewy24 import check as przelewy24
-from polish_payments.przelewy24.check import parse_transaction_date, parse_whole_number, to_grosze
+from polish_payments.przelewy24.check import (
+	parse_fee,
+	parse_transaction_date,
+	parse_whole_number,
+	to_grosze,
+)
 
 YESTERDAY = add_days(today(), -1)
 # As Przelewy24 writes its dates: YYYYMMDDHHMM, in Poland's time
@@ -64,6 +69,11 @@ class TestReadingTheTransaction(IntegrationTestCase):
 		# The customer's data isn't kept
 		self.assertNotIn("clientEmail", result.details)
 		self.assertEqual(result.details["orderId"], 316000123)
+
+	def test_it_keeps_what_przelewy24_kept_of_the_payment(self):
+		# As Przelewy24 gives it: a string, in grosze (order 8681's)
+		self.assertEqual(read(make_transaction(fee="8573")).fee, 85.73)
+		self.assertIsNone(read().fee)
 
 	def test_numbers_given_as_text_are_read(self):
 		result = read(make_transaction(orderId="316000123", amount="123450", status="2"))
@@ -163,6 +173,13 @@ class TestParsing(IntegrationTestCase):
 		for value in (True, 12.5, "12.5", "-1", None, "", "x"):
 			with self.subTest(value=value):
 				self.assertIsNone(parse_whole_number(value))
+
+	def test_fees(self):
+		self.assertEqual(parse_fee("8573"), 85.73)
+		self.assertEqual(parse_fee(13152), 131.52)
+		for value in (None, "", "0", 0, "85.73", "-1", "x"):
+			with self.subTest(value=value):
+				self.assertIsNone(parse_fee(value))
 
 	def test_grosze(self):
 		self.assertEqual(to_grosze("1234.50"), 123450)

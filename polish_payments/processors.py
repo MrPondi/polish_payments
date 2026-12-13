@@ -57,7 +57,8 @@ class Processor:
 class CheckResult:
 	"""
 	What a processor said about an order: PAID (with the amount, its currency, when it was paid and the
-	transaction's id), WAITING, REFUSED or NEEDS_REVIEW, with its own status and a message for a person
+	transaction's id), WAITING, REFUSED or NEEDS_REVIEW, with its own status and a message for a person, and
+	what the processor kept of the payment (its fee, in the payment's currency), when it says
 	"""
 
 	status: str
@@ -67,6 +68,7 @@ class CheckResult:
 	amount: float | None = None
 	currency: str | None = None
 	paid_at: datetime | None = None
+	fee: float | None = None
 	details: dict = field(default_factory=dict)
 
 

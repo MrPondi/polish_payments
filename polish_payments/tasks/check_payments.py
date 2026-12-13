@@ -61,6 +61,7 @@ KEPT_FIELDS = (
 	"message",
 	"details",
 	"amount",
+	"fee",
 	"currency",
 	"paid_at",
 	"payment_entry",
@@ -342,6 +343,8 @@ def record_confirmation(sales_order, processor: Processor, result: CheckResult, 
 		doc.update(
 			{"amount": result.amount, "currency": result.currency, "paid_at": doc.paid_at or result.paid_at}
 		)
+	if result.fee is not None:
+		doc.fee = result.fee
 	if payment_entry:
 		doc.payment_entry = payment_entry
 

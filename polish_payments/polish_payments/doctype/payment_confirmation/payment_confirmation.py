@@ -20,6 +20,7 @@ class PaymentConfirmation(Document):
 		customer: DF.Link | None
 		details: DF.Code | None
 		external_id: DF.Data | None
+		fee: DF.Currency
 		last_checked: DF.Datetime | None
 		message: DF.SmallText | None
 		paid_at: DF.Datetime | None

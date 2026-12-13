@@ -8,6 +8,7 @@ The shop's Przelewy24 plugin keeps the `sessionId` it registered the transaction
 No real answer of that call had been read when this was written, so it is read defensively: Paid only for
 status 2 with an `orderId`, an `amount` in grosze equal to the order's total, the order's currency and a
 `dateOfTransaction` that reads as a date. Anything else that isn't status 0 is Needs Review, never booked.
+What Przelewy24 kept of the payment, its `fee` (a string, in grosze), is kept as the confirmation's fee.
 ROADMAP.md (phase 3, Przelewy24's open questions) lists what is still to check against the real API.
 """
 
@@ -82,6 +83,7 @@ def read_transaction(transaction: dict, session_id: str, wc_order, meta: dict) -
 		WAITING,
 		processor_status=STATUS_NAMES.get(status, cstr(transaction.get("status"))),
 		external_id=cstr(order_id) if order_id else None,
+		fee=parse_fee(transaction.get("fee")),
 		details={key: transaction.get(key) for key in KEPT_FIELDS if key in transaction},
 	)
 
@@ -189,6 +191,15 @@ def parse_whole_number(value) -> int | None:
 	if text.isdigit():
 		return int(text)
 	return None
+
+
+def parse_fee(value) -> float | None:
+	"""
+	What Przelewy24 kept of a payment, its `fee` in grosze (a string in its answers), in złoty; None when it
+	gives none, or none that reads as grosze
+	"""
+	fee = parse_whole_number(value)
+	return fee / 100 if fee else None
 
 
 def to_grosze(value) -> int | None:

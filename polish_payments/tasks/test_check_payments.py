@@ -162,6 +162,14 @@ class TestBooking(CheckCase):
 		self.assertEqual(confirmation.processor, "Przelewy24")
 		self.assertEqual(confirmation.woocommerce_id, "7001")
 
+	def test_the_confirmation_keeps_what_przelewy24_kept_of_the_payment(self):
+		sales_order = self.add_order(transaction={"fee": "1755"})
+		check_payments.check_payments()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(
+			(confirmation.status, confirmation.amount, confirmation.fee), ("Booked", 1234.5, 17.55)
+		)
+
 	def test_running_again_books_nothing_more(self):
 		sales_order = self.add_order()
 		check_payments.check_payments()

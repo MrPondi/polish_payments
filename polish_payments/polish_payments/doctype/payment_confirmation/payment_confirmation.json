@@ -17,6 +17,7 @@
   "processor_status",
   "payment_section",
   "amount",
+  "fee",
   "currency",
   "paid_at",
   "column_break_payment",
@@ -112,6 +113,13 @@
    "read_only": 1
   },
   {
+   "fieldname": "fee",
+   "fieldtype": "Currency",
+   "options": "currency",
+   "label": "Processor Fees",
+   "read_only": 1
+  },
+  {
    "fieldname": "currency",
    "fieldtype": "Link",
    "options": "Currency",
@@ -164,7 +172,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-12 12:00:00.000000",
+ "modified": "2026-12-13 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Payment Confirmation",
