@@ -12,6 +12,7 @@ form. A send that fails is logged and doesn't undo the proforma.
 
 import frappe
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import send_proforma_email
+from frappe.query_builder import Case
 from frappe.utils import add_days, cint, cstr, today
 
 from polish_payments.booking import get_unpayable_reason, order_lock
@@ -155,7 +156,13 @@ def get_unpaid_proformas() -> list[str]:
 			& (proforma.proforma_date <= add_days(today(), -UNPAID_AFTER_DAYS))
 			& (sales_order.docstatus == 1)
 			& (sales_order.status.notin(["Closed", "Completed"]))
-			& (sales_order.advance_paid < sales_order.grand_total)
+			# What it owes as ERPNext takes it (booking.get_order_total): its rounded total, if it has one
+			& (
+				sales_order.advance_paid
+				< Case()
+				.when(sales_order.rounded_total > 0, sales_order.rounded_total)
+				.else_(sales_order.grand_total)
+			)
 		)
 	).run(pluck=True)
 

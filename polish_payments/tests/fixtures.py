@@ -132,6 +132,8 @@ def make_sales_order(
 			"conversion_rate": 1,
 			"selling_price_list": frappe.db.get_value("Price List", {"selling": 1, "enabled": 1}),
 			"contact_email": CONTACT_EMAIL,
+			# As the shop's site is set up (Global Defaults' Disable Rounded Total), whatever this site's says
+			"disable_rounded_total": 1,
 			"items": [{"item_code": make_item(), "qty": 1, "rate": rate}],
 			**values,
 		}

@@ -28,7 +28,9 @@ from woocommerce_conduit.woocommerce.doctype.woocommerce_order.woocommerce_order
 from polish_payments.booking import (
 	BookingError,
 	book_advance_payment,
+	describe_rounding,
 	find_booked_payment,
+	get_amount_owed,
 	get_order_payments,
 	get_unpayable_reason,
 	order_lock,
@@ -128,12 +130,19 @@ def get_orders_to_check(processors: dict[str, Processor]):
 			"woocommerce_id": ["is", "set"],
 			"transaction_date": [">=", add_days(today(), -lookback_days)],
 		},
-		fields=["name", "woocommerce_server", "woocommerce_id", "grand_total", "advance_paid"],
+		fields=[
+			"name",
+			"woocommerce_server",
+			"woocommerce_id",
+			"grand_total",
+			"rounded_total",
+			"advance_paid",
+		],
 		order_by="transaction_date asc, creation asc",
 	)
 	by_server = defaultdict(list)
 	for row in sales_orders:
-		if flt(row.advance_paid) < flt(row.grand_total) and not get_order_payments(row.name):
+		if get_amount_owed(row) > 0 and not get_order_payments(row.name):
 			by_server[row.woocommerce_server].append(row)
 
 	meta_keys = sorted({key for processor in processors.values() for key in processor.meta_keys})
@@ -208,13 +217,14 @@ def book(sales_order, processor: Processor, result: CheckResult) -> tuple[CheckR
 				processor.name, result.currency, sales_order.currency
 			),
 		), None
-	outstanding = flt(sales_order.grand_total) - flt(sales_order.advance_paid)
+	outstanding = get_amount_owed(sales_order)
 	if flt(result.amount, 2) != flt(outstanding, 2):
 		return review(
 			result,
 			_("{0}'s amount {1} isn't what the Sales Order owes ({2})").format(
 				processor.name, flt(result.amount, 2), flt(outstanding, 2)
-			),
+			)
+			+ describe_rounding(sales_order),
 		), None
 
 	savepoint = "polish_payments_booking"

@@ -98,6 +98,30 @@ def get_unpayable_reason(sales_order) -> str | None:
 	return None
 
 
+def get_order_total(sales_order) -> float:
+	"""
+	What the Sales Order is for, as ERPNext's Payment Entry takes it: its rounded total, unless rounding is off
+	(Global Defaults' Disable Rounded Total, or the order's own), when it has none
+	"""
+	return flt(sales_order.get("rounded_total")) or flt(sales_order.get("grand_total"))
+
+
+def get_amount_owed(sales_order) -> float:
+	return get_order_total(sales_order) - flt(sales_order.get("advance_paid"))
+
+
+def describe_rounding(sales_order) -> str:
+	"""
+	Why the Sales Order owes other than the shop's total, when ERPNext rounded it
+	"""
+	rounded, grand = flt(sales_order.get("rounded_total")), flt(sales_order.get("grand_total"))
+	if not rounded or flt(rounded, 2) == flt(grand, 2):
+		return ""
+	return " " + _(
+		"ERPNext rounded its total {0} to {1}: tick Disable Rounded Total in Global Defaults, so totals keep their grosze"
+	).format(grand, rounded)
+
+
 def book_advance_payment(
 	sales_order,
 	*,
@@ -125,12 +149,13 @@ def book_advance_payment(
 				mode_of_payment, sales_order.company
 			)
 		)
-	outstanding = flt(sales_order.grand_total) - flt(sales_order.advance_paid)
+	outstanding = get_amount_owed(sales_order)
 	if flt(amount) <= 0 or flt(amount, 2) > flt(outstanding, 2):
 		raise BookingError(
 			_("{0} is more than Sales Order {1} still owes ({2})").format(
 				amount, sales_order.name, outstanding
 			)
+			+ describe_rounding(sales_order)
 		)
 
 	paid_on = getdate(paid_on)

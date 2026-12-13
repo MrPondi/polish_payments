@@ -247,6 +247,16 @@ class TestBooking(CheckCase):
 		confirmation = self.get_confirmation(sales_order.name)
 		self.assertEqual((confirmation.status, confirmation.amount), ("Needs Review", 1234.5))
 
+	def test_an_order_erpnext_rounded_needs_review_and_says_why(self):
+		# Rounded to the złoty, 1234.50 is 1234 (half to even): the Sales Order owes less than was paid
+		sales_order = self.add_order(disable_rounded_total=0)
+		self.assertEqual(sales_order.rounded_total, 1234)
+		check_payments.check_payments()
+		self.assertFalse(self.get_payment_entries(sales_order.name))
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.status, "Needs Review")
+		self.assertIn("Disable Rounded Total", confirmation.message)
+
 	def test_a_mode_of_payment_without_an_account_for_the_company_needs_review(self):
 		frappe.db.delete("Mode of Payment Account", {"parent": PRZELEWY24, "company": COMPANY})
 		sales_order = self.add_order()
