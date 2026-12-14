@@ -173,15 +173,18 @@ One checkbox in Polish Payments Settings for the whole site, not one per Company
 - **Built:** the checkbox `print_receipts_before_invoices` ("Print Fiscal Receipts Before Consumer Invoices"; renamed 2026-12-14 from the draft plan's `consumer_invoices_as_drafts` by the patch `rename_receipt_switch`, and ksef_bridge's phase 4 told, as it reads it by name), its refusal to go off while a KSeF Connection's `send_to_ksef` is ticked (read softly; ksef_bridge reads this switch the same way), the job leaving a consumer's order uninvoiced while it is on (`get_uninvoiceable_reason`: no draft is made), a `before_submit` that refuses to submit a consumer's invoice (`refuse_consumer_invoice_without_receipt`, `needs_receipt`), and the fiscal fields on the Sales Invoice, with Pending set on a consumer's draft made by hand (`set_fiscal_status`). Still to do, with the Fiscal Receipt:
   - **The job** makes the order's Fiscal Receipt where it leaves the order uninvoiced today, and takes an order with a Fiscal Receipt that isn't cancelled as handled. Orders left uninvoiced while the switch was on before it is built get theirs then, or are invoiced by hand.
   - **`refuse_consumer_invoice_without_receipt` stays as the guard**: while the switch is on, a consumer's Sales Invoice is submitted only by its printed Fiscal Receipt (a flag it sets), else refused, pointing a person who made one by hand to the order's Fiscal Receipt. Pending on a draft goes (`set_fiscal_status`).
-  - **The fiscal fields on the Sales Invoice** move to the Fiscal Receipt, and `set_fiscal_status` goes. The invoice keeps a link to its receipt.
+  - **The fiscal fields on the Sales Invoice** move to the Fiscal Receipt, and `set_fiscal_status` goes. The invoice keeps a link to its receipt and the printer's receipt number (below).
 
 ### Fiscal receipts
 
-- **A Fiscal Receipt** (a doctype of this app's, planned) is a consumer's sale waiting for the printer, then its record: one per Sales Order paid in full while the switch is on, made by the invoice job, with what it prints (the Sales Order's lines and charges, and the advances that pay it) and the Sales Invoice made once it printed. Its name comes from a naming series of its own (`PAR-.YYYY.-`, say): the receipt's legal number is the printer's, which it keeps beside. Not checked yet: what the law asks of a receipt's numbering, and of a return on a receipt (Open questions, for the accountant).
+- **A Fiscal Receipt** (a doctype of this app's, planned) is a consumer's sale waiting for the printer, then its record: one per Sales Order paid in full while the switch is on, made by the invoice job, with what it prints (the Sales Order's lines and charges, and the advances that pay it) and the Sales Invoice made once it printed. Its name comes from a naming series of its own, `PAR-.YYYY.-` (decided), for internal evidence only.
+- **The receipt's number is the printer's** (decided 2026-12-14). The number the printer returns is the receipt's only legal number: it is kept on the Fiscal Receipt and put on the Sales Invoice made from it (a custom field, shown and printed on the invoice), which is how the invoice names its receipt. The `PAR-` name never leaves ERPNext. Whether ksef_bridge sends that number in the KSeF invoice is ksef_bridge's to settle.
+- **Printed when the order ships** (decided 2026-12-14): staff print an order's Fiscal Receipt when they pack and ship it, not when it is paid, so its invoice is dated on the day it ships. A Fiscal Receipt waits from the payment until then.
+- **Returns are registered by their corrections** (decided 2026-12-14): a return never goes through the printer, and the register of returns that lowers the printer's turnover is the `KOR-` correction invoices in ERPNext, which the accountant reports from.
 - **Which sales.** While the switch is on, every order paid in full whose buyer has no NIP. A person's sale to a consumer goes through a Fiscal Receipt too (made from its Sales Order), never a Sales Invoice made by hand. A return or correction never goes through the printer.
 - **Commercial invoices are untouched.** An invoice with the buyer's NIP is never printed, as a B2B sale is documented by its KSeF invoice. It is made and submitted with no fiscal step, check or wait.
-- **Nothing prints on its own**, on save or on a schedule. A Fiscal Receipt is Pending until staff print it.
-- **Printing makes the invoice.** Printing a Pending Fiscal Receipt prints its receipt, then makes the Sales Invoice from the Sales Order and submits it, in one transaction, dated with the receipt's date and time. Staff print whenever they like, with the printer on:
+- **Nothing prints on its own**, on save or on a schedule. A Fiscal Receipt is Pending until staff print it, when its order ships.
+- **Printing makes the invoice.** Printing a Pending Fiscal Receipt prints its receipt, then makes the Sales Invoice from the Sales Order and submits it, in one transaction, dated with the receipt's date and time. Staff print as they ship, with the printer on:
   - **one** from the Fiscal Receipt's form;
   - **many** from its list, an action of this app's that prints them in order, in a background job, each committed on its own.
 - **A bulk print stops at the printer** (decided). The run goes through the Fiscal Receipts in order, each printed and invoiced before the next.
@@ -197,7 +200,7 @@ One checkbox in Polish Payments Settings for the whole site, not one per Company
   - the receipt's number, the printer's unique number, when it was printed, and the last message, including the printer's error;
   - the last failure's category (invalid order, printer failed, not tried), which posnet_connector's banner shows;
   - the exchange with the printer at the last attempt, as the connector logged it (a long text field);
-  - the Sales Invoice made once it printed.
+  - the Sales Invoice made once it printed, which carries the receipt's number.
 - **How it prints, exactly once.** A receipt printed must never be lost to a rollback, nor printed twice:
   - Just before printing, a marker is set in Redis (`frappe.cache`) that no DB rollback undoes.
   - **The receipt prints:** its fields are written on the Fiscal Receipt, then the Sales Invoice is made and submitted, in the same transaction. A `frappe.db.after_rollback` callback (Frappe 16: it runs after a full rollback, in a fresh transaction) is queued with the receipt's fields. If making the invoice fails, the rollback undoes the invoice (and its number: it is the series' last) and the callback writes the receipt's fields onto the Fiscal Receipt and commits. It is then Printed without an invoice: the next print makes the invoice without printing, and its lines and totals can no longer change.
@@ -278,10 +281,7 @@ The **Polish Payments** workspace is built (CLAUDE.md, Desk), named so as ERPNex
 - **Phase 1b's questions,** only if the native integration doesn't come:
   - **Credit Agricole's partner API.** Does the bank offer an API to create a "platforma kredytowa" application from an order (items, amount, customer's email, order id) and answer its `applicationId` link, as the panel does? Does `getApplicationsStatus` find such an application by the order id given? If yes, phase 1b uses it, and nothing of ERPNext has to be public. Ask the bank's account manager.
   - **Publishing the link page** (only without that API): ERPNext public as a whole, or only the link page's path through a reverse proxy or tunnel (phase 1b, Where the page lives)? Either way, its public host name is what the bank registers as a source URL.
-- **Fiscal receipts, for the accountant:**
-  - How soon after a sale (its payment) must the receipt be printed, when the printer is turned on only now and then? The daily report is due for each day with sales.
-  - Returns never go through the printer (decided): where is the register of returns kept, which lowers the printer's turnover?
-  - What does the law ask of the receipts' own numbering (the printer numbers them; the Fiscal Receipt's name is the app's) and of a return on a sale with a receipt, now that a consumer's invoice is made only after its receipt? Settle before the Fiscal Receipt doctype is built.
+
 ## Not planned
 
 - **KSeF.** The invoices received in KSeF, and later sending the company's own, are `ksef_bridge`'s, an app of its own beside this one: purchase invoices, not the shop's payments, and it needs ERPNext alone.
