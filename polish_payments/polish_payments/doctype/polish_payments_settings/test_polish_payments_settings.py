@@ -89,7 +89,7 @@ class TestPolishPaymentsSettings(IntegrationTestCase):
 		def save_switch(on):
 			# A fresh document each time, as a save that failed keeps its new timestamp
 			settings = frappe.get_doc(SETTINGS)
-			settings.consumer_invoices_as_drafts = on
+			settings.print_receipts_before_invoices = on
 			settings.save()
 
 		with patch(path, return_value=["Prestige Garden"]):

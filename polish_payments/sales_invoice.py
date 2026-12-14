@@ -1,7 +1,7 @@
 """
 The app's rules for every Sales Invoice: dated when it is submitted, not when it was drafted or paid (invoices
-haven't been backdated since KSeF started), and, while the switch is on, a consumer's submitted only with its
-fiscal receipt.
+haven't been backdated since KSeF started), and, while the switch is on, a consumer's made only once its fiscal
+receipt has printed.
 """
 
 import frappe
@@ -48,25 +48,32 @@ def is_due_before(doc, posting_date) -> bool:
 	return any(due_date and getdate(due_date) < getdate(posting_date) for due_date in due_dates)
 
 
-# Polish Payments Settings' switch: "Consumer Invoices as Drafts, Printed on Submit"
-CONSUMER_INVOICES_AS_DRAFTS = "consumer_invoices_as_drafts"
+# Polish Payments Settings' switch: "Print Fiscal Receipts Before Consumer Invoices"
+RECEIPT_SWITCH = "print_receipts_before_invoices"
+RECEIPT_SWITCH_LABEL = "Print Fiscal Receipts Before Consumer Invoices"
 
 
-def consumer_invoices_as_drafts() -> bool:
-	return bool(cint(frappe.db.get_single_value(SETTINGS, CONSUMER_INVOICES_AS_DRAFTS)))
+def print_receipts_before_invoices() -> bool:
+	return bool(cint(frappe.db.get_single_value(SETTINGS, RECEIPT_SWITCH)))
+
+
+def is_consumer(tax_id: str | None) -> bool:
+	"""
+	A buyer without a NIP: in Polish law an invoice without the buyer's NIP is not a company's
+	"""
+	return not cstr(tax_id).strip()
 
 
 def needs_receipt(invoice) -> bool:
 	"""
-	Whether an invoice is a consumer's that is submitted only with its fiscal receipt: while the switch is on,
-	one without the buyer's NIP, not a return, and not marked as needing none (conduit's Order Import marks the
-	invoices of the orders another program invoiced)
+	Whether an invoice is a consumer's that is made only once its fiscal receipt has printed: while the switch
+	is on, one without the buyer's NIP that isn't a return. conduit's WooCommerce Order Import makes the
+	invoices of the orders another program invoiced and printed, so its own skip the printing.
 	"""
 	return (
-		consumer_invoices_as_drafts()
-		and not cstr(invoice.get("tax_id")).strip()
+		print_receipts_before_invoices()
+		and is_consumer(invoice.get("tax_id"))
 		and not invoice.get("is_return")
-		and invoice.get("fiscal_status") != NOT_REQUIRED
 		and not frappe.flags.woocommerce_order_import
 	)
 
@@ -75,8 +82,7 @@ def set_fiscal_status(doc, method=None) -> None:
 	"""
 	Sales Invoice validate: Pending for a draft that needs its receipt, nothing for another draft, and Not
 	Required for one submitted without (the buyer has a NIP, a return, or the switch is off). A status the
-	printing set (Printed, Uncertain, Failed), or Not Required set before (conduit's Order Import marks its
-	invoices so), is kept.
+	printing set (Printed, Uncertain, Failed), or Not Required set before, is kept.
 	"""
 	if doc.get("fiscal_status") not in (None, "", PENDING) or getattr(doc, "_action", None) not in (
 		"save",
@@ -93,23 +99,23 @@ def set_fiscal_status(doc, method=None) -> None:
 
 def refuse_consumer_invoice_without_receipt(doc, method=None) -> None:
 	"""
-	Sales Invoice before_submit: while the switch is on, a consumer invoice is submitted only with its fiscal
-	receipt. Printing it, through a fiscal printer app's `fiscal_printer` hook, isn't built yet, so until it is
-	such an invoice can't be submitted at all.
+	Sales Invoice before_submit: while the switch is on, a consumer's invoice is made only once its fiscal
+	receipt has printed. Printing, through a fiscal printer app's `fiscal_printer` hook, isn't built yet, so
+	until it is such an invoice can't be submitted at all.
 	"""
 	if not needs_receipt(doc):
 		return
-	label = _("Consumer Invoices as Drafts, Printed on Submit")
+	label = _(RECEIPT_SWITCH_LABEL)
 	if not frappe.get_hooks("fiscal_printer"):
 		frappe.throw(
 			_(
-				"{0} has no buyer's NIP, so it is submitted only with its fiscal receipt, and no fiscal printer app is installed. Turn off {1} in Polish Payments Settings, or install the printer's app."
+				"{0} has no buyer's NIP, so it is submitted only once its fiscal receipt has printed, and no fiscal printer app is installed. Turn off {1} in Polish Payments Settings, or install the printer's app."
 			).format(doc.name, frappe.bold(label)),
 			title=_("No fiscal printer"),
 		)
 	frappe.throw(
 		_(
-			"{0} has no buyer's NIP, so it is submitted only with its fiscal receipt, which Polish Payments can't print yet. Turn off {1} in Polish Payments Settings meanwhile."
+			"{0} has no buyer's NIP, so it is submitted only once its fiscal receipt has printed, which Polish Payments can't do yet. Turn off {1} in Polish Payments Settings meanwhile."
 		).format(doc.name, frappe.bold(label)),
 		title=_("Fiscal receipt not printed"),
 	)

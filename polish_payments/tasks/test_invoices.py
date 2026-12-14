@@ -120,19 +120,20 @@ class TestInvoices(CheckCase):
 		self.assertTrue(any("No income account" in comment for comment in comments), comments)
 		self.assertTrue(frappe.db.exists("Payment Confirmation", {"sales_order": sales_order.name}))
 
-	def test_while_the_switch_is_on_a_consumers_invoice_is_kept_as_a_draft(self):
-		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+	def test_while_the_switch_is_on_a_consumers_order_waits_for_its_receipt_without_a_draft(self):
+		frappe.db.set_single_value(SETTINGS, "print_receipts_before_invoices", 1)
 		sales_order = self.add_order()
 		check_payments.check_payments()
-		invoice = frappe.get_doc("Sales Invoice", make_invoice(sales_order.name))
-		self.assertEqual(invoice.docstatus, 0)
-		self.assertFalse(invoice.tax_id)
-		self.assertEqual([row.allocated_amount for row in invoice.advances], [1234.5])
-		# The draft is its invoice: the order gets no other
 		self.assertIsNone(make_invoice(sales_order.name))
+		# No draft takes an invoice number
+		self.assertFalse(frappe.get_all("Sales Invoice Item", filters={"sales_order": sales_order.name}))
+		self.assertEqual(
+			get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)),
+			"its buyer has no NIP, so it is invoiced once its fiscal receipt has printed",
+		)
 
 	def test_while_the_switch_is_on_a_companys_invoice_is_submitted(self):
-		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+		frappe.db.set_single_value(SETTINGS, "print_receipts_before_invoices", 1)
 		sales_order = self.add_order()
 		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "PL5260250995")
 		check_payments.check_payments()

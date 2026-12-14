@@ -27,11 +27,11 @@ class PolishPaymentsSettings(Document):
 		)
 
 		bank_transfer_mode_of_payment: DF.Link | None
-		consumer_invoices_as_drafts: DF.Check
 		email_customers: DF.Check
 		lookback_days: DF.Int
 		make_proformas: DF.Check
 		payment_method_map: DF.Table[PolishPaymentsMethod]
+		print_receipts_before_invoices: DF.Check
 	# end: auto-generated types
 
 	def validate(self):
@@ -44,14 +44,14 @@ class PolishPaymentsSettings(Document):
 		The switch goes off only after ksef_bridge's Send to KSeF is off for every company, so no consumer
 		invoice is sent to KSeF without its receipt
 		"""
-		if self.consumer_invoices_as_drafts:
+		if self.print_receipts_before_invoices:
 			return
 		if companies := get_companies_sending_to_ksef():
 			frappe.throw(
 				_(
 					"{0} can't be off while KSeF's Send to KSeF is on for {1}: consumer invoices would be sent without their fiscal receipt. Turn Send to KSeF off first."
 				).format(
-					frappe.bold(_("Consumer Invoices as Drafts, Printed on Submit")),
+					frappe.bold(_("Print Fiscal Receipts Before Consumer Invoices")),
 					", ".join(frappe.bold(company) for company in companies),
 				)
 			)
