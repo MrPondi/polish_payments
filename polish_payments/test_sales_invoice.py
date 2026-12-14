@@ -63,7 +63,7 @@ class TestConsumerInvoiceSwitch(IntegrationTestCase):
 		frappe.db.savepoint("consumer_invoice_switch")
 		self.addCleanup(frappe.db.rollback, save_point="consumer_invoice_switch")
 		make_fiscal_year(today())
-		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+		frappe.db.set_single_value(SETTINGS, "print_receipts_before_invoices", 1)
 
 	def make_draft(self, tax_id=None):
 		sales_order = make_sales_order(woocommerce_id=None)
@@ -89,7 +89,7 @@ class TestConsumerInvoiceSwitch(IntegrationTestCase):
 			return get_hooks(hook, *args, **kwargs)
 
 		with patch.object(frappe, "get_hooks", side_effect=with_printer):
-			with self.assertRaisesRegex(frappe.ValidationError, "can't print yet"):
+			with self.assertRaisesRegex(frappe.ValidationError, "Polish Payments can't do yet"):
 				invoice.submit()
 
 	def test_a_companys_invoice_is_submitted(self):
@@ -99,20 +99,17 @@ class TestConsumerInvoiceSwitch(IntegrationTestCase):
 		self.assertEqual(invoice.docstatus, 1)
 
 	def test_with_the_switch_off_a_consumers_invoice_is_submitted(self):
-		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 0)
+		frappe.db.set_single_value(SETTINGS, "print_receipts_before_invoices", 0)
 		invoice = self.make_draft()
 		invoice.submit()
 		self.assertEqual(invoice.docstatus, 1)
 
-	def test_returns_imports_and_invoices_needing_no_receipt_are_left_alone(self):
+	def test_returns_and_the_order_imports_invoices_are_left_alone(self):
 		invoice = self.make_draft()
 		invoice.is_return = 1
 		self.assertFalse(needs_receipt(invoice))
 		invoice.is_return = 0
-		# conduit's Order Import marks the invoices of orders another program invoiced
-		invoice.fiscal_status = "Not Required"
-		self.assertFalse(needs_receipt(invoice))
-		invoice.fiscal_status = None
+		# conduit's Order Import makes the invoices of orders another program invoiced and printed
 		frappe.flags.woocommerce_order_import = True
 		try:
 			self.assertFalse(needs_receipt(invoice))
@@ -126,7 +123,7 @@ class TestFiscalStatus(IntegrationTestCase):
 		frappe.db.savepoint("fiscal_status")
 		self.addCleanup(frappe.db.rollback, save_point="fiscal_status")
 		make_fiscal_year(today())
-		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 1)
+		frappe.db.set_single_value(SETTINGS, "print_receipts_before_invoices", 1)
 
 	def make_draft(self, tax_id=None):
 		sales_order = make_sales_order(woocommerce_id=None)
@@ -139,7 +136,7 @@ class TestFiscalStatus(IntegrationTestCase):
 		invoice = self.make_draft()
 		self.assertEqual(invoice.fiscal_status, PENDING)
 		# Turned off, it isn't any more, and is submitted needing none
-		frappe.db.set_single_value(SETTINGS, "consumer_invoices_as_drafts", 0)
+		frappe.db.set_single_value(SETTINGS, "print_receipts_before_invoices", 0)
 		invoice.save()
 		self.assertFalse(invoice.fiscal_status)
 		invoice.submit()
@@ -151,16 +148,19 @@ class TestFiscalStatus(IntegrationTestCase):
 		invoice.submit()
 		self.assertEqual(frappe.db.get_value("Sales Invoice", invoice.name, "fiscal_status"), NOT_REQUIRED)
 
-	def test_not_required_set_before_is_kept(self):
-		# As conduit's Order Import marks the invoices of the orders another program invoiced
+	def test_the_order_imports_invoice_is_submitted_needing_no_receipt(self):
+		# conduit's Order Import makes and submits the invoices of orders another program invoiced and printed
 		sales_order = make_sales_order(woocommerce_id=None)
 		frappe.db.set_value("Customer", sales_order.customer, "tax_id", None)
 		invoice = make_sales_invoice(sales_order.name)
-		invoice.fiscal_status = NOT_REQUIRED
-		invoice.insert()
-		self.assertEqual(invoice.fiscal_status, NOT_REQUIRED)
-		invoice.submit()
+		frappe.flags.woocommerce_order_import = True
+		try:
+			invoice.insert()
+			invoice.submit()
+		finally:
+			frappe.flags.woocommerce_order_import = False
 		self.assertEqual(invoice.docstatus, 1)
+		self.assertEqual(invoice.fiscal_status, NOT_REQUIRED)
 
 	def test_a_copy_starts_without_a_receipt(self):
 		invoice = self.make_draft()

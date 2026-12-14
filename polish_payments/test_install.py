@@ -129,7 +129,7 @@ class TestSettingsDefaults(IntegrationTestCase):
 			frappe.db.get_singles_dict(SETTINGS),
 			{
 				"bank_transfer_mode_of_payment": BANK_TRANSFER,
-				"consumer_invoices_as_drafts": "0",
+				"print_receipts_before_invoices": "0",
 				"email_customers": "0",
 				"lookback_days": "60",
 				"make_proformas": "1",
@@ -319,3 +319,22 @@ class TestPolishAmounts(IntegrationTestCase):
 		format_polish_amounts()
 		self.assertEqual(frappe.db.get_single_value("System Settings", "number_format"), "#,###.##")
 		self.assertEqual(frappe.db.get_value("Currency", "PLN", "number_format"), "#,###.##")
+
+
+class TestRenameReceiptSwitch(IntegrationTestCase):
+	def setUp(self):
+		frappe.db.savepoint("rename_receipt_switch")
+		self.addCleanup(frappe.db.rollback, save_point="rename_receipt_switch")
+
+	def test_the_switchs_value_carries_over(self):
+		from polish_payments.patches import rename_receipt_switch
+
+		frappe.db.delete("Singles", {"doctype": SETTINGS, "field": rename_receipt_switch.NEW})
+		frappe.db.sql(
+			"insert into tabSingles (doctype, field, value) values (%s, %s, %s)",
+			(SETTINGS, rename_receipt_switch.OLD, "1"),
+		)
+		rename_receipt_switch.execute()
+		stored = frappe.db.get_singles_dict(SETTINGS)
+		self.assertEqual(stored.get(rename_receipt_switch.NEW), "1")
+		self.assertNotIn(rename_receipt_switch.OLD, stored)
