@@ -20,7 +20,7 @@ UNCERTAIN = "Uncertain"
 FAILED = "Failed"
 FISCAL_STATUSES = (NOT_REQUIRED, PENDING, PRINTED, UNCERTAIN, FAILED)
 # Why the last print failed, which the fiscal printer app's banner shows
-FAILURE_CATEGORIES = ("Invalid Invoice", "Printer Failed", "Not Tried")
+FAILURE_CATEGORIES = ("Invalid Order", "Printer Failed", "Not Tried")
 
 
 def _(text: str) -> str:

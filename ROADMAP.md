@@ -219,7 +219,7 @@ One checkbox in Polish Payments Settings for the whole site, not one per Company
   - **Refused**: nothing was printed, with the reason and its category: the connector's own check refused the receipt before sending (invalid order, no code), or the printer rejected the receipt and cancelled it (printer failed, its code and message);
   - **Uncertain**: the connection was lost after the receipt began, and its outcome couldn't be read back.
 - **The receipt's payments are the order's advances** (decided). The shop's invoices aren't POS invoices and have no payments table: the money is on this app's Payment Entries, which the invoice takes as advances. Each advance that pays the order is a payment of the receipt, by its Payment Entry's Mode of Payment, which posnet_connector maps to the printer's payment type. So every Payment Entry the app books must carry the Mode of Payment the money came by.
-- **The hook is agreed first.** posnet_connector is built against it, so it can start as soon as its data is settled. Its shape, agreed with the user (2026-12-13); posnet_connector's ROADMAP.md copies it, and both change together. With the Fiscal Receipt doctype (2026-12-14), what it prints is a Fiscal Receipt, not an invoice: `invoice` becomes the Fiscal Receipt's name (renamed `receipt`, say), the lines and payments are the Sales Order's and its advances', and the log is kept on the Fiscal Receipt. Settle that with posnet_connector before either side builds on it:
+- **The hook is agreed first.** posnet_connector is built against it, so it can start as soon as its data is settled. Its shape, agreed with the user (2026-12-13), changed for the Fiscal Receipt and settled with posnet_connector (2026-12-14); posnet_connector's ROADMAP.md ("The contract with polish_payments") copies it, and both change together. What it prints is a Fiscal Receipt, not an invoice: `fiscal_receipt` is its name (not `receipt`, the function's argument), the lines and payments are the Sales Order's and its advances', and the log is kept on the Fiscal Receipt:
 
   ```python
   # posnet_connector's hooks.py; this app calls the last app's: frappe.get_hooks("fiscal_printer")[-1]
@@ -228,9 +228,10 @@ One checkbox in Polish Payments Settings for the whole site, not one per Company
   def print_receipt(receipt: dict) -> dict: ...
 
   receipt = {
-  	"invoice": "PAR-2027-00012",  # the Fiscal Receipt's name, for the connector's lock and log only
+  	"fiscal_receipt": "PAR-2027-00012",  # the Fiscal Receipt's name, for the connector's lock and log only
+  	"order": "12345",  # the shop's order number (the Sales Order's po_no), printed in the receipt's footer
   	"company": "Prestige Garden",  # says which printer
-  	"currency": "PLN",  # any other: Refused, invalid invoice
+  	"currency": "PLN",  # any other: Refused, invalid order
   	"lines": [  # the Sales Order's items, then its shipping and fees (a line per VAT rate)
   		{"name": "Robot koszący …", "qty": 1.0, "rate": 6699.0, "amount": 6699.0, "discount": 0.0, "vat_rate": 23.0},
   	],
@@ -241,13 +242,13 @@ One checkbox in Polish Payments Settings for the whole site, not one per Company
   	"outcome": "Printed",  # or "Offline", "Refused", "Uncertain"
   	"receipt_no": "…", "printed_at": datetime,  # Poland's time, naive; Printed only
   	"printer_id": "…",  # the printer's unique number; Printed only
-  	"category": "invalid_invoice",  # or "printer_failed"; Refused only
+  	"category": "invalid_order",  # or "printer_failed"; Refused only
   	"code": None, "message": "…",  # the printer's code and message, or the connector's reason
   	"log": "…",  # the exchange, kept on the Fiscal Receipt
   }
   ```
 
-  Amounts are gross, in the order's currency, rounded to the grosz; `rate` × `qty` − `discount` is `amount`, and the lines' amounts add up to `total`, as do the payments'. **Shipping and fees as lines:** each Actual row of the Sales Order's taxes table that isn't on a VAT account of its template (conduit's shipping on the freight account, a fee on the fee account, a Shipping Rule's charge) becomes a line per VAT rate of the goods, named as the row ("Przesyłka" for shipping): its net amount split by the goods' net value at each rate, as conduit split its VAT (`get_vat_shares` over its items), plus that rate's VAT. The last line takes the grosz of rounding, so the lines add up to the grand total and the VAT rows; an order whose charges don't (a charge at a rate the goods haven't, VAT rows that don't match the split) is Refused as invalid by this app, before the hook. The printer's clock disagreeing with the server's is Refused, printer failed; the printer busy (its lock held past the wait) is Offline.
+  An item's line is named by the Sales Order line's `item_name` and nothing else (decided): not the item code (the SKU, which ERPNext's print shows before it), nor the description. `order` is the Sales Order's `po_no`, where conduit keeps the WooCommerce order number; posnet_connector prints it in the receipt's footer (`trftrln`), and nothing else there (decided). Amounts are gross, in the order's currency, rounded to the grosz; `rate` × `qty` − `discount` is `amount`, and the lines' amounts add up to `total`, as do the payments'. **Shipping and fees as lines:** each Actual row of the Sales Order's taxes table that isn't on a VAT account of its template (conduit's shipping on the freight account, a fee on the fee account, a Shipping Rule's charge) becomes a line per VAT rate of the goods, named as the row followed by its VAT rate, always, even when the goods have one rate ("Przesyłka 23%", "Przesyłka 8%"; decided), as the printer refuses a name it sold before at another rate: its net amount split by the goods' net value at each rate, as conduit split its VAT (`get_vat_shares` over its items), plus that rate's VAT. The last line takes the grosz of rounding, so the lines add up to the grand total and the VAT rows; an order whose charges don't (a charge at a rate the goods haven't, VAT rows that don't match the split) is Refused as invalid by this app, before the hook. The printer's clock disagreeing with the server's is Refused, printer failed; the printer busy (its lock held past the wait) is Offline.
 - **A dropped connection is retried; an unreachable printer isn't.**
   - Before a receipt begins, a failed connection or an unanswered status query means Offline.
   - Once a receipt has begun, the connector reconnects a few times within a minute and reads the outcome from the printer.
@@ -255,7 +256,7 @@ One checkbox in Polish Payments Settings for the whole site, not one per Company
 - **Totals and names:**
   - The receipt's gross total must equal the Sales Order's grand total, which its invoice will have, to the grosz.
   - The printer computes VAT per rate over the whole receipt, so its VAT may differ from ERPNext's by a grosz.
-  - Line names are the item's name, at most 40 characters, and stable: the printer refuses a name it sold before at another VAT rate.
+  - Line names are the Sales Order line's `item_name` alone (no item code, no description), and a charge's name with its VAT rate ("Przesyłka 23%"), at most 40 characters, and stable: the printer refuses a name it sold before at another VAT rate.
 - **Tests** use a fake connector, so this app's tests never need a printer. They cover each path: an invoice that fails after the print, with the `after_rollback` callback; a killed process, with the marker; Offline in a bulk print.
 
 ## Desk
