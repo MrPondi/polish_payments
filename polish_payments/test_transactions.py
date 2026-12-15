@@ -64,7 +64,7 @@ class TestSavepoint(IntegrationTestCase):
 		with self.assertRaises(frappe.ValidationError):
 			with savepoint("polish_payments_test"):
 				frappe.local._webhook_queue = [*webhooks, frappe._dict(doc=None, webhook=None)]
-				frappe.publish_realtime("polish_payments_test", after_commit=True)
+				frappe.publish_realtime("polish_payments_test", user="Administrator", after_commit=True)
 				raise frappe.ValidationError("failed")
 		self.assertEqual(list(getattr(frappe.local, "_webhook_queue", None) or []), webhooks)
 		self.assertEqual(list(getattr(frappe.local, "_realtime_log", None) or []), realtime)
