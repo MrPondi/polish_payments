@@ -58,7 +58,8 @@ class CheckResult:
 	"""
 	What a processor said about an order: PAID (with the amount, its currency, when it was paid and the
 	transaction's id), WAITING, REFUSED or NEEDS_REVIEW, with its own status and a message for a person, and
-	what the processor kept of the payment (its fee, in the payment's currency), when it says
+	what the processor kept of the payment (its fee, in the payment's currency), when it says, and whether it
+	says the payment was given back to the customer (`refunded`), which the daily sweep flags on a payment booked
 	"""
 
 	status: str
@@ -69,6 +70,7 @@ class CheckResult:
 	currency: str | None = None
 	paid_at: datetime | None = None
 	fee: float | None = None
+	refunded: bool = False
 	details: dict = field(default_factory=dict)
 
 

@@ -109,6 +109,12 @@ class TestReadingTheTransaction(IntegrationTestCase):
 				self.assertTrue(result.message)
 				self.assertIsNone(result.amount)
 
+	def test_a_returned_payment_is_marked_refunded(self):
+		self.assertTrue(read(make_transaction(status=3)).refunded)
+		for status in (0, 1, 2):
+			with self.subTest(status=status):
+				self.assertFalse(read(make_transaction(status=status)).refunded)
+
 	def test_an_orderid_other_than_the_plugins_needs_review(self):
 		result = read(wc_order=make_wc_order(_p24_order_id="316000999"))
 		self.assertEqual(result.status, NEEDS_REVIEW)

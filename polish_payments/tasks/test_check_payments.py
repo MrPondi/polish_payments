@@ -1,4 +1,5 @@
 import json
+import logging
 from unittest.mock import MagicMock, patch
 
 import frappe
@@ -6,11 +7,13 @@ from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
+from polish_payments import live
 from polish_payments.install import set_up
+from polish_payments.live import read_setting
 from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
 from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.client import Przelewy24Error
-from polish_payments.tasks import check_payments
+from polish_payments.tasks import check_payments, invoices
 from polish_payments.tasks.check_payments import check_payment, check_payments_now
 from polish_payments.tests.fixtures import (
 	ABBR,
@@ -19,6 +22,7 @@ from polish_payments.tests.fixtures import (
 	make_fiscal_year,
 	make_sales_order,
 	make_server,
+	set_integrations_live,
 )
 
 PAID_ON = add_days(today(), -1)
@@ -71,6 +75,8 @@ class CheckCase(IntegrationTestCase):
 		settings.append("payment_method_map", {"woocommerce_server": SERVER, "payment_method": "bacs"})
 		settings.save()
 		frappe.db.set_single_value("Przelewy24 Settings", "enabled", 1)
+		# A site that may call Przelewy24, which the tests mock
+		set_integrations_live(self)
 
 		# The shop's orders and Przelewy24's transactions, by id
 		self.wc_orders = {}
@@ -91,6 +97,7 @@ class CheckCase(IntegrationTestCase):
 		# outlive a rollback
 		self.patch(check_payments, "commit")
 		self.patch(check_payments, "rollback")
+		self.patch(invoices, "commit")
 		self.patch(frappe, "log_error")
 
 	def patch(self, target, attribute, **kwargs):
@@ -389,3 +396,63 @@ class TestCheckPaymentsNow(CheckCase):
 		self.client.get_transaction_by_session_id.assert_not_called()
 		check_payments.check_payments(processor=PRZELEWY24)
 		self.assertEqual(self.get_confirmation(sales_order.name).status, "Booked")
+
+
+class TestIntegrationsOff(CheckCase):
+	"""
+	A restored or copied site, whose config doesn't turn integrations_live on, asks Przelewy24 nothing
+	"""
+
+	def setUp(self):
+		super().setUp()
+		set_integrations_live(self, False)
+
+	def test_the_hourly_check_skips_quietly(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.client.get_transaction_by_session_id.assert_not_called()
+		check_payments.load_orders.assert_not_called()
+		self.assertIsNone(self.get_confirmation(sales_order.name))
+		frappe.log_error.assert_not_called()
+
+	def test_the_buttons_say_why(self):
+		sales_order = self.add_order()
+		self.patch(check_payments.frappe, "enqueue")
+		for call in (lambda: check_payment(sales_order.name), lambda: check_payments_now(PRZELEWY24)):
+			with self.subTest(call=call):
+				self.assertRaisesRegex(frappe.ValidationError, "integrations_live", call)
+		self.client.get_transaction_by_session_id.assert_not_called()
+		check_payments.frappe.enqueue.assert_not_called()
+
+	def test_it_is_off_unless_the_sites_own_config_turns_it_on(self):
+		cases = [
+			*((value, True) for value in (1, True, "1", "true", "TRUE", " Yes ", "on")),
+			*((value, False) for value in (None, 0, 2, False, "", "0", "false", "no", "off", "live", [1])),
+		]
+		for value, expected in cases:
+			with self.subTest(value=value), patch.object(live, "read_setting", return_value=value):
+				self.assertEqual(live.integrations_live(), expected)
+
+	def test_it_is_read_from_the_sites_own_config_not_the_benchs(self):
+		with (
+			patch.object(live, "read_setting", read_setting),
+			patch.dict(frappe.conf, {live.CONFIG_KEY: 1}),
+			patch.object(frappe, "get_file_json", return_value={}) as read,
+		):
+			self.assertFalse(live.integrations_live())
+			read.return_value = {live.CONFIG_KEY: "on"}
+			self.assertTrue(live.integrations_live())
+		self.assertEqual(read.call_args.args[0], frappe.get_site_path("site_config.json"))
+
+	def test_a_skip_is_logged_once_a_run(self):
+		self.add_order()
+		with (
+			patch.dict(frappe.flags, {"polish_payments_skipped": set()}),
+			patch.object(frappe, "logger") as logger,
+		):
+			# The bench's level in production, which the skip raises to warnings
+			logger.return_value.level = logging.ERROR
+			check_payments.check_payments()
+			check_payments.check_payments()
+		logger.return_value.warning.assert_called_once()
+		logger.return_value.setLevel.assert_called_with(logging.WARNING)

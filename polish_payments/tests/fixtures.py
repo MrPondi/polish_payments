@@ -145,3 +145,18 @@ def make_sales_order(
 		frappe.db.set_value("Sales Order", sales_order.name, woocommerce, update_modified=False)
 		sales_order.update(woocommerce)
 	return sales_order
+
+
+def set_integrations_live(test, live: bool = True) -> None:
+	"""
+	The site's `integrations_live` for one test, whatever the site's config says: the hourly check and the
+	sweep ask the processors (mocked) only while it is on, and the shared live workflow turns it on for every
+	test
+	"""
+	from unittest.mock import patch
+
+	from polish_payments import live as switch
+
+	patcher = patch.object(switch, "read_setting", return_value=1 if live else None)
+	patcher.start()
+	test.addCleanup(patcher.stop)

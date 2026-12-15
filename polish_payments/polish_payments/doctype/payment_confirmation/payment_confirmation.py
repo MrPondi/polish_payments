@@ -4,6 +4,7 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from frappe.utils import now_datetime
 
 
 class PaymentConfirmation(Document):
@@ -21,6 +22,9 @@ class PaymentConfirmation(Document):
 		details: DF.Code | None
 		external_id: DF.Data | None
 		fee: DF.Currency
+		issue: DF.Literal["", "Total Rose", "Refunded"]
+		issue_checked_on: DF.Datetime | None
+		issue_message: DF.SmallText | None
 		last_checked: DF.Datetime | None
 		message: DF.SmallText | None
 		paid_at: DF.Datetime | None
@@ -28,7 +32,7 @@ class PaymentConfirmation(Document):
 		processor: DF.Literal["Przelewy24"]
 		processor_status: DF.Data | None
 		sales_order: DF.Link
-		status: DF.Literal["Waiting", "Booked", "Refused", "Needs Review"]
+		status: DF.Literal["Waiting", "Booked", "Paid by Hand", "Refused", "Needs Review"]
 		woocommerce_id: DF.Data | None
 		woocommerce_server: DF.Link | None
 	# end: auto-generated types
@@ -57,3 +61,19 @@ class PaymentConfirmation(Document):
 					self.processor, self.external_id, other
 				)
 			)
+
+
+@frappe.whitelist(methods=["POST"])
+def mark_issue_checked(name: str) -> None:
+	"""
+	A person settled the issue the daily sweep found on a confirmation (a total that rose, a refund): it leaves
+	the lists of what waits for a person. Only a new issue puts it back.
+	"""
+	doc = frappe.get_doc("Payment Confirmation", name)
+	doc.check_permission("read")
+	frappe.has_permission("Payment Entry", "create", throw=True)
+	if not doc.issue:
+		frappe.throw(_("Payment Confirmation {0} has no issue").format(name))
+	doc.issue_checked_on = now_datetime()
+	doc.flags.ignore_permissions = True
+	doc.save()

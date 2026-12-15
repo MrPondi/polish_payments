@@ -1,3 +1,4 @@
+import click
 import frappe
 from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 from woocommerce_conduit.tasks.taxes import get_vat_rows
@@ -32,6 +33,26 @@ def after_install():
 def after_migrate():
 	# A company or a shop added since gets its clearing accounts, and a settings field added since its default
 	set_up()
+	warn_if_off()
+
+
+def warn_if_off() -> None:
+	"""
+	A warning in the migrate's output while a processor is enabled and the site may not call it. The switch is
+	never set here.
+	"""
+	from polish_payments.live import CONFIG_KEY, integrations_live
+	from polish_payments.processors import get_enabled_processors
+
+	enabled = [processor.name for processor in get_enabled_processors().values()]
+	if not enabled or integrations_live():
+		return
+	click.secho(
+		f"polish_payments: {CONFIG_KEY} isn't on in {frappe.local.site}'s site_config.json, so {', '.join(enabled)}"
+		f" is never asked whether its orders were paid. The site that runs the shop sets it with `bench --site"
+		f" {frappe.local.site} set-config -p {CONFIG_KEY} 1`; a restored or copied site never should.",
+		fg="yellow",
+	)
 
 
 def set_up() -> None:

@@ -16,7 +16,8 @@ from erpnext.selling.doctype.proforma_invoice.proforma_invoice import send_profo
 from frappe.query_builder import Case
 from frappe.utils import add_days, cint, cstr, flt, today
 
-from polish_payments.booking import get_unpayable_reason, order_lock
+from polish_payments.booking import get_unpayable_reason, is_submitted, order_lock
+from polish_payments.live import skip_unless_live
 from polish_payments.payment_methods import (
 	SETTINGS,
 	get_bank_transfer_mode_of_payment,
@@ -24,6 +25,7 @@ from polish_payments.payment_methods import (
 	get_stored_gateway,
 )
 from polish_payments.proforma_print import PRINT_FORMAT
+from polish_payments.transactions import savepoint
 
 # A bank transfer that isn't paid this many days after its proforma is counted on the workspace
 UNPAID_AFTER_DAYS = 7
@@ -69,6 +71,9 @@ def make_proforma(sales_order: str) -> str | None:
 	Background job: the proforma of a bank transfer order's Sales Order, made and submitted unless it has one,
 	then emailed if the rules allow. Its name, or None when none was made.
 	"""
+	# The job may outlive its Sales Order, or have been queued by an attempt that was rolled back since
+	if not is_submitted("Sales Order", sales_order):
+		return None
 	with order_lock(sales_order):
 		doc = frappe.get_doc("Sales Order", sales_order)
 		if get_unpayable_reason(doc) or has_proforma(sales_order) or not is_bank_transfer(doc):
@@ -106,6 +111,8 @@ def remake_proforma(sales_order: str) -> str | None:
 	one of all its lines submitted, and emailed if the rules allow. Only while nothing pays the order, as a
 	customer who paid has used the old number. Its name, or None when none was made.
 	"""
+	if not is_submitted("Sales Order", sales_order):
+		return None
 	with order_lock(sales_order):
 		doc = frappe.get_doc("Sales Order", sales_order)
 		old = get_replaceable_proforma(sales_order)
@@ -175,6 +182,9 @@ def is_bank_transfer(sales_order) -> bool:
 		return False
 	if gateway := get_stored_gateway(sales_order):
 		return get_payment_method_map().get((sales_order.woocommerce_server, gateway)) == bank_transfer
+	# The shop isn't read from a site that may not call real services: a person makes the proforma there
+	if skip_unless_live(f"The proforma of {sales_order.name}, whose gateway only the shop knows,"):
+		return False
 	wc_order = load_orders(sales_order.woocommerce_server, [sales_order.woocommerce_id], []).get(
 		cstr(sales_order.woocommerce_id)
 	)
@@ -216,12 +226,10 @@ def send_proforma(proforma: str, recipient: str | None) -> bool:
 	"""
 	if not recipient or not can_email_customers():
 		return False
-	savepoint = "polish_payments_proforma_email"
-	frappe.db.savepoint(savepoint)
 	try:
-		send_proforma_email(proforma, recipient)
+		with savepoint("polish_payments_proforma_email"):
+			send_proforma_email(proforma, recipient)
 	except Exception:
-		frappe.db.rollback(save_point=savepoint)
 		frappe.log_error(
 			f"Emailing proforma {proforma} failed",
 			reference_doctype="Proforma Invoice",

@@ -9,7 +9,8 @@ requests, and all of them while the settings' Log All Requests is ticked, are ke
 (service "Przelewy24"), written with `frappe.deferred_insert`, so a rolled-back job keeps its log. The report
 key, sent in the Authorization header, is never kept in them.
 
-It always asks Przelewy24's production, and nothing (a setting, the site's config, a flag) turns that off: the
+It calls out only while the site's config has `integrations_live` on (`live.py`): a restored or copied site
+never does. It always asks Przelewy24's production, and nothing (a setting, the site's config, a flag) turns that off: the
 sandbox is asked only by the live tests (`polish_payments/tests/live`), under `frappe.flags.live_test`. Other
 tests give the client an httpx.MockTransport, and a request of a client without one is refused, as is
 production under a live test.
@@ -28,6 +29,7 @@ from frappe.deferred_insert import deferred_insert
 from frappe.utils import cstr
 from frappe.utils.caching import request_cache
 
+from polish_payments.live import get_off_message, integrations_live
 from polish_payments.processors import ProcessorError
 from polish_payments.retries import get_retry_delay
 
@@ -150,7 +152,8 @@ class Przelewy24Client:
 
 class Przelewy24Transport(httpx.BaseTransport):
 	"""
-	The way out to Przelewy24: refuses a test that didn't mock it, sends a request again while
+	The way out to Przelewy24: refuses a test that didn't mock it, and any call while the site's
+	`integrations_live` is off, sends a request again while
 	`get_retry_delay` says so, and keeps requests as Integration Requests
 	"""
 
@@ -168,6 +171,9 @@ class Przelewy24Transport(httpx.BaseTransport):
 				raise Przelewy24Error(f"Live tests must not call Przelewy24's production: {url}")
 		elif frappe.in_test and not self.mocked:
 			raise Przelewy24Error(f"Tests must not call Przelewy24: {url}")
+		# A restored or copied site never calls a real service: only one whose config says so
+		if not self.mocked and not integrations_live():
+			raise Przelewy24Error(get_off_message(SERVICE))
 		started = monotonic()
 		for attempt in count():
 			sent = monotonic()

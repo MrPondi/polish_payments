@@ -6,6 +6,7 @@ frappe.listview_settings["Payment Confirmation"] = {
 		const colors = {
 			Waiting: "blue",
 			Booked: "green",
+			"Paid by Hand": "green",
 			Refused: "red",
 			"Needs Review": "orange",
 		};

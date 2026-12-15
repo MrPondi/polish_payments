@@ -5,8 +5,9 @@ import frappe
 from frappe import _
 from frappe.model.document import Document
 
+from polish_payments.live import get_off_message, integrations_live
 from polish_payments.payment_methods import make_clearing_accounts, validate_mode_of_payment_not_picked
-from polish_payments.przelewy24.client import Przelewy24Client, Przelewy24Error
+from polish_payments.przelewy24.client import SERVICE, Przelewy24Client, Przelewy24Error
 
 
 class Przelewy24Settings(Document):
@@ -33,8 +34,19 @@ class Przelewy24Settings(Document):
 
 	def validate_access(self):
 		"""
-		Przelewy24 must take the credentials before its orders are checked with them
+		Przelewy24 must take the credentials before its orders are checked with them. A site that may not call
+		real services (a restored or copied one) saves them unchecked, saying so.
 		"""
+		if not integrations_live():
+			frappe.msgprint(
+				_("The credentials weren't checked with Przelewy24.") + " " + get_off_message(SERVICE),
+				indicator="orange",
+				alert=True,
+			)
+			return
+		self.check_access()
+
+	def check_access(self):
 		try:
 			if Przelewy24Client.from_settings(self).test_access():
 				return

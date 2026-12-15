@@ -245,3 +245,108 @@ class TestInvoices(CheckCase):
 		)
 		self.assertIn(sales_order.name, self.queued_invoices())
 		self.assertTrue(make_invoice(sales_order.name))
+
+	def test_the_buyer_is_compared_once_per_attempt(self):
+		sales_order = self.add_order()
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "PL5260250995")
+		self.order_placed_with("")
+		check_payments.check_payments()
+		with patch.object(invoices, "get_buyer_mismatch", wraps=invoices.get_buyer_mismatch) as compared:
+			self.assertIsNone(make_invoice(sales_order.name))
+		compared.assert_called_once()
+
+	def test_a_job_whose_sales_order_is_gone_or_cancelled_does_nothing(self):
+		cancelled = self.add_order()
+		cancelled.cancel()
+		for name in ("SAL-ORD-NOT-THERE", cancelled.name):
+			with self.subTest(name=name):
+				self.assertIsNone(make_invoice(name))
+		frappe.log_error.assert_not_called()
+		self.assertFalse(
+			frappe.get_all(
+				"Comment",
+				filters={
+					"reference_doctype": "Sales Order",
+					"reference_name": cancelled.name,
+					"comment_type": "Comment",
+				},
+			)
+		)
+
+
+class TestFailedAttemptsQueueNothing(CheckCase):
+	"""
+	Rolling back to a savepoint undoes the writes, not what was queued for the commit: an attempt that fails
+	must leave no job behind, which would run once the job commits, about a document that doesn't exist (a
+	Sales Invoice whose number the next one takes)
+	"""
+
+	def setUp(self):
+		super().setUp()
+		# A job queued after commit is kept as a marker in the commit's callbacks, as Frappe queues it there
+		self.patch(frappe, "enqueue", side_effect=self.enqueue)
+
+	@staticmethod
+	def enqueue(method, enqueue_after_commit=False, **kwargs):
+		def job():
+			pass
+
+		job.queued = (method, kwargs.get("sales_order") or kwargs.get("invoice"))
+		frappe.db.after_commit.add(job)
+
+	@staticmethod
+	def queued_jobs() -> list:
+		return [
+			function.queued for function in frappe.db.after_commit._functions if hasattr(function, "queued")
+		]
+
+	def test_a_failed_invoice_leaves_no_job_queued_by_its_submit(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		before = self.queued_jobs()
+		submitted = []
+		create_invoice = invoices.create_invoice
+
+		def submit_then_fail(doc):
+			# The invoice is submitted, and its on_submit queues its sending (as ksef_bridge's would), then
+			# something after it fails
+			invoice = create_invoice(doc)
+			submitted.append(invoice.name)
+			frappe.enqueue(
+				"ksef_bridge.send_invoice", queue="long", enqueue_after_commit=True, invoice=invoice.name
+			)
+			raise frappe.ValidationError("Something after the submit")
+
+		with patch.object(invoices, "create_invoice", side_effect=submit_then_fail):
+			self.assertIsNone(make_invoice(sales_order.name))
+		self.assertTrue(submitted)
+		self.assertFalse(frappe.db.exists("Sales Invoice", submitted[0]))
+		self.assertEqual(self.queued_jobs(), before)
+		# What was queued before the attempt stays queued
+		self.assertIn(("polish_payments.tasks.invoices.make_invoice", sales_order.name), before)
+
+		# The next attempt makes it, under the number the failed one would have had
+		self.assertEqual(make_invoice(sales_order.name), submitted[0])
+
+	def test_a_failed_booking_leaves_no_invoice_job_queued(self):
+		sales_order = self.add_order()
+		book_advance_payment = check_payments.book_advance_payment
+
+		def book_then_fail(*args, **kwargs):
+			# Submitting the Payment Entry writes the Sales Order's advance_paid, whose on_change queues its invoice
+			book_advance_payment(*args, **kwargs)
+			raise frappe.ValidationError("Something after the submit")
+
+		with patch.object(check_payments, "book_advance_payment", side_effect=book_then_fail):
+			check_payments.check_payments()
+		self.assertEqual(self.get_confirmation(sales_order.name).status, "Needs Review")
+		self.assertFalse(self.get_payment_entries(sales_order.name))
+		self.assertNotIn(
+			("polish_payments.tasks.invoices.make_invoice", sales_order.name), self.queued_jobs()
+		)
+
+		# Booked for good, it queues the invoice
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		self.assertIn(("polish_payments.tasks.invoices.make_invoice", sales_order.name), self.queued_jobs())

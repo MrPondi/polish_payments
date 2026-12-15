@@ -14,6 +14,9 @@ under conduit's lock of the order, and what its processor said is kept in a Paym
 - Waiting: asked again the next hour, while the Sales Order is within `lookback_days`.
 - Refused: nothing booked; the Sales Order gets a comment, as the customer has to pay another way.
 - Needs Review: anything that doesn't add up, for a person. Asked again the next hour.
+
+Nothing is asked while the site's `integrations_live` is off (`live.py`): the hourly run skips, the buttons say
+why.
 """
 
 import json
@@ -35,6 +38,7 @@ from polish_payments.booking import (
 	get_unpayable_reason,
 	order_lock,
 )
+from polish_payments.live import skip_unless_live, throw_unless_live
 from polish_payments.payment_methods import (
 	GATEWAY_ID_FIELD,
 	SETTINGS,
@@ -52,9 +56,12 @@ from polish_payments.processors import (
 	ProcessorError,
 	get_enabled_processors,
 )
+from polish_payments.transactions import savepoint
 
-# A Payment Confirmation's statuses: what the processor said, and Booked for a payment booked
+# A Payment Confirmation's statuses: what the processor said, Booked for a payment the app booked, and Paid by
+# Hand for one a person booked while it waited for them (the daily sweep's)
 BOOKED = "Booked"
+PAID_BY_HAND = "Paid by Hand"
 DEFAULT_LOOKBACK_DAYS = 60
 # What the checks read of a WooCommerce order
 ORDER_FIELDS = ["payment_method", "total", "currency", "meta_data"]
@@ -77,21 +84,21 @@ KEPT_FIELDS = (
 def check_payments(processor: str | None = None) -> None:
 	"""
 	Scheduler (hourly_long): check the unpaid Sales Orders of the enabled processors, or of the one named. Each
-	order is committed when checked, and one that fails is rolled back and logged, without stopping the others.
+	order is committed when checked, under its lock, and one that fails is rolled back and logged, without stopping the others.
 	A processor that can't be asked isn't asked again in this run.
 	"""
 	processors = get_enabled_processors()
 	if processor:
 		processors = {mode: enabled for mode, enabled in processors.items() if enabled.name == processor}
-	if not processors:
+	if not processors or skip_unless_live("Polish Payments' check of the payments"):
 		return
 	unreachable = set()
 	for sales_order, wc_order, processor in get_orders_to_check(processors):
 		if processor.name in unreachable:
 			continue
 		try:
+			# Committed by check_order, under the order's lock
 			check_order(sales_order, wc_order, processor)
-			commit()
 		except ProcessorError:
 			rollback()
 			unreachable.add(processor.name)
@@ -110,7 +117,7 @@ def check_payments(processor: str | None = None) -> None:
 
 
 def commit():
-	# Each order is booked for good once checked, as a Data Import does
+	# Each order is booked for good once checked, as a Data Import does, before its lock is let go
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
 
@@ -186,7 +193,9 @@ def check_order(sales_order_name: str, wc_order, processor: Processor):
 	"""
 	Ask the processor about the order of a Sales Order, book what it says was paid, and keep what it said in
 	the Payment Confirmation. All under conduit's lock of the order, as a pull may cancel, close or amend the
-	Sales Order meanwhile. None when the Sales Order takes no payment any more.
+	Sales Order meanwhile, and committed before the lock is let go: a pull waiting for it then sees the payment,
+	and closes, rather than cancels, an order the shop cancelled. None when the Sales Order takes no payment
+	any more.
 
 	Raises:
 		ProcessorError: The processor couldn't be asked
@@ -199,7 +208,9 @@ def check_order(sales_order_name: str, wc_order, processor: Processor):
 		payment_entry = None
 		if result.status == PAID:
 			result, payment_entry = book(sales_order, processor, result)
-		return record_confirmation(sales_order, processor, result, payment_entry)
+		confirmation = record_confirmation(sales_order, processor, result, payment_entry)
+		commit()
+		return confirmation
 
 
 def book(sales_order, processor: Processor, result: CheckResult) -> tuple[CheckResult, str | None]:
@@ -240,18 +251,18 @@ def book(sales_order, processor: Processor, result: CheckResult) -> tuple[CheckR
 			+ describe_rounding(sales_order),
 		), None
 
-	savepoint = "polish_payments_booking"
-	frappe.db.savepoint(savepoint)
 	try:
-		payment_entry = book_advance_payment(
-			sales_order,
-			mode_of_payment=processor.get_mode_of_payment(),
-			amount=flt(result.amount),
-			paid_on=getdate(result.paid_at),
-			reference_no=result.external_id,
-		)
+		# A booking that fails takes back what it queued for the commit too: the invoice job the Payment Entry's
+		# submit queued, through the Sales Order's on_change
+		with savepoint("polish_payments_booking"):
+			payment_entry = book_advance_payment(
+				sales_order,
+				mode_of_payment=processor.get_mode_of_payment(),
+				amount=flt(result.amount),
+				paid_on=getdate(result.paid_at),
+				reference_no=result.external_id,
+			)
 	except Exception as error:
-		frappe.db.rollback(save_point=savepoint)
 		frappe.clear_messages()
 		if not isinstance(error, BookingError):
 			frappe.log_error(
@@ -321,16 +332,25 @@ def is_same_order(sales_order: str, other: str) -> bool:
 	return bool(first and first[1]) and first == frappe.db.get_value("Sales Order", other, fields)
 
 
-def record_confirmation(sales_order, processor: Processor, result: CheckResult, payment_entry: str | None):
+def record_confirmation(
+	sales_order,
+	processor: Processor,
+	result: CheckResult,
+	payment_entry: str | None,
+	status: str | None = None,
+	name: str | None = None,
+):
 	"""
-	Keep what the processor said in the Payment Confirmation of the transaction. It is saved, and versioned,
-	only when that changed; otherwise only when it was asked is written.
+	Keep what the processor said in the Payment Confirmation of the transaction (or the one named). It is
+	saved, and versioned, only when that changed; otherwise only when it was asked is written. Its status is
+	Booked when a Payment Entry books it, else what the processor said, unless another is given (the sweep's
+	Paid by Hand).
 	"""
-	status = BOOKED if payment_entry else result.status
-	name = find_confirmation(sales_order.name, processor.name, result.external_id)
+	status = status or (BOOKED if payment_entry else result.status)
+	name = name or find_confirmation(sales_order.name, processor.name, result.external_id)
 	external_id = result.external_id
 	# A transaction confirmed for another order keeps its confirmation, and this order gets one without its id
-	if external_id and not name and get_confirmation_of_transaction(processor.name, external_id):
+	if external_id and get_confirmation_of_transaction(processor.name, external_id) not in (None, name):
 		external_id = None
 	doc = frappe.get_doc("Payment Confirmation", name) if name else frappe.new_doc("Payment Confirmation")
 	previous_status = doc.status
@@ -394,6 +414,7 @@ def check_payments_now(processor: str) -> bool:
 	frappe.has_permission("Payment Entry", "create", throw=True)
 	if processor not in {enabled.name for enabled in get_enabled_processors().values()}:
 		frappe.throw(_("{0} isn't enabled, or has no Mode of Payment").format(processor))
+	throw_unless_live(processor)
 	job_id = f"polish_payments_check_payments::{processor}"
 	if is_job_enqueued(job_id):
 		return False
@@ -423,6 +444,7 @@ def check_payment(sales_order: str) -> dict:
 	processors = get_enabled_processors()
 	if not processors:
 		frappe.throw(_("No payment processor is enabled"))
+	throw_unless_live(", ".join(processor.name for processor in processors.values()))
 
 	meta_keys = sorted({key for processor in processors.values() for key in processor.meta_keys})
 	wc_order = load_orders(doc.woocommerce_server, [doc.woocommerce_id], meta_keys).get(

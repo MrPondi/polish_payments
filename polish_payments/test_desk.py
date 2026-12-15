@@ -95,11 +95,12 @@ class TestPaymentCards(IntegrationTestCase):
 			for status, fee in (
 				("Booked", 85.73),
 				("Booked", 131.52),
+				("Paid by Hand", 12.5),
 				("Needs Review", 19.67),
 				("Waiting", 0),
 			):
 				self.add_confirmation(status, fee)
 			after = float(get_result(card.as_dict(), card.filters_json) or 0)
-			self.assertAlmostEqual(after - before, 217.25)
+			self.assertAlmostEqual(after - before, 229.75)
 		finally:
 			frappe.db.rollback(save_point="payment_cards")
