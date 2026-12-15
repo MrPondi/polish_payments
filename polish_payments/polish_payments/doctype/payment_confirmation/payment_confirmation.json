@@ -23,6 +23,11 @@
   "column_break_payment",
   "payment_entry",
   "last_checked",
+  "issue_section",
+  "issue",
+  "issue_checked_on",
+  "column_break_issue",
+  "issue_message",
   "message_section",
   "message",
   "details"
@@ -87,7 +92,7 @@
   {
    "fieldname": "status",
    "fieldtype": "Select",
-   "options": "Waiting\nBooked\nRefused\nNeeds Review",
+   "options": "Waiting\nBooked\nPaid by Hand\nRefused\nNeeds Review",
    "label": "Status",
    "reqd": 1,
    "in_list_view": 1,
@@ -150,6 +155,41 @@
    "read_only": 1
   },
   {
+   "fieldname": "issue_section",
+   "fieldtype": "Section Break",
+   "label": "Issue",
+   "depends_on": "eval:doc.issue",
+   "collapsible": 0
+  },
+  {
+   "fieldname": "issue",
+   "fieldtype": "Select",
+   "label": "Issue",
+   "options": "\nTotal Rose\nRefunded",
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Found by the daily sweep after the payment was booked, for a person to settle: the app does nothing about it"
+  },
+  {
+   "fieldname": "issue_checked_on",
+   "fieldtype": "Datetime",
+   "label": "Issue Marked Dealt With On",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "column_break_issue",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "issue_message",
+   "fieldtype": "Small Text",
+   "label": "Issue Message",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "fieldname": "message_section",
    "fieldtype": "Section Break"
   },
@@ -172,7 +212,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-13 12:00:00.000000",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Payment Confirmation",

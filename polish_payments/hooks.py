@@ -59,4 +59,8 @@ scheduler_events = {
 	"hourly_long": [
 		"polish_payments.tasks.check_payments.check_payments",
 	],
+	# What got stuck after a payment: invoiced again, settled once booked by hand, or flagged for a person
+	"daily_long": [
+		"polish_payments.tasks.sweep.sweep",
+	],
 }

@@ -1,0 +1,22 @@
+{
+ "color": "#CB2929",
+ "creation": "2026-12-15 12:00:00.000000",
+ "docstatus": 0,
+ "doctype": "Number Card",
+ "function": "Count",
+ "idx": 0,
+ "is_public": 1,
+ "is_standard": 1,
+ "label": "Paid Orders Not Invoiced",
+ "method": "polish_payments.tasks.sweep.get_uninvoiced_orders_card",
+ "modified": "2026-12-15 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Polish Payments",
+ "name": "Paid Orders Not Invoiced",
+ "owner": "Administrator",
+ "report_function": "Sum",
+ "show_full_number": 0,
+ "show_percentage_stats": 0,
+ "stats_time_interval": "Daily",
+ "type": "Custom"
+}

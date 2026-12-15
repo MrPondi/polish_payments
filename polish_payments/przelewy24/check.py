@@ -103,6 +103,7 @@ def read_transaction(transaction: dict, session_id: str, wc_order, meta: dict) -
 	if status == STATUS_ADVANCE_PAYMENT:
 		return needs_review(_("Przelewy24 has an advance payment (status 1), not the payment"))
 	if status == STATUS_RETURNED:
+		result.refunded = True
 		return needs_review(_("Przelewy24 says the payment was returned (status 3)"))
 	if status != STATUS_PAID:
 		return needs_review(

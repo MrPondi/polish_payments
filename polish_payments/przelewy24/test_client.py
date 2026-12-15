@@ -271,6 +271,27 @@ class TestTheGuard(IntegrationTestCase):
 			self.assertRaisesRegex(Przelewy24Error, "production", client.test_access)
 		self.assertEqual(przelewy24.requests, [])
 
+	def test_a_site_whose_integrations_are_off_calls_nothing(self):
+		# A live test asks the sandbox only while the site's config says it may call real services
+		client = Przelewy24Client("12345", "key")
+		with (
+			patch.dict(frappe.flags, {"live_test": True}),
+			patch("polish_payments.live.read_setting", return_value=None),
+			patch.object(httpx.HTTPTransport, "handle_request") as network,
+		):
+			self.assertRaisesRegex(Przelewy24Error, "integrations_live", client.test_access)
+		network.assert_not_called()
+
+	def test_nor_outside_tests(self):
+		client = Przelewy24Client("12345", "key")
+		with (
+			patch.object(frappe, "in_test", False),
+			patch("polish_payments.live.read_setting", return_value=None),
+			patch.object(httpx.HTTPTransport, "handle_request") as network,
+		):
+			self.assertRaisesRegex(Przelewy24Error, "integrations_live", client.test_access)
+		network.assert_not_called()
+
 	def test_not_even_by_a_redirect(self):
 		przelewy24 = FakePrzelewy24(answer(302, headers={"Location": PRODUCTION_URL + "testAccess"}))
 		client = Przelewy24Client("12345", "key", transport=przelewy24.transport)

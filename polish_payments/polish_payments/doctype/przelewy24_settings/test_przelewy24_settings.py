@@ -10,7 +10,7 @@ from frappe.utils import cint
 from polish_payments.install import set_up
 from polish_payments.payment_methods import BANK_TRANSFER, PRZELEWY24, get_mode_of_payment_account
 from polish_payments.przelewy24.client import Przelewy24Client, Przelewy24Error
-from polish_payments.tests.fixtures import ABBR, COMPANY, make_server
+from polish_payments.tests.fixtures import ABBR, COMPANY, make_server, set_integrations_live
 
 IGNORE_TEST_RECORD_DEPENDENCIES = ["Mode of Payment"]
 
@@ -20,6 +20,7 @@ class TestPrzelewy24Settings(IntegrationTestCase):
 		frappe.db.savepoint("przelewy24_settings_test")
 		self.addCleanup(frappe.db.rollback, save_point="przelewy24_settings_test")
 		set_up()
+		set_integrations_live(self)
 		# The site's own settings may be enabled, with real credentials: each test starts from disabled ones
 		frappe.db.set_single_value("Przelewy24 Settings", "enabled", 0)
 		self.settings = frappe.get_doc("Przelewy24 Settings")
@@ -53,6 +54,19 @@ class TestPrzelewy24Settings(IntegrationTestCase):
 			enable()
 		self.assertTrue(frappe.db.get_single_value("Przelewy24 Settings", "enabled"))
 		self.assertEqual(frappe.get_doc("Przelewy24 Settings").get_password("report_key"), "key")
+
+	def test_a_site_whose_integrations_are_off_saves_them_unchecked_saying_so(self):
+		set_integrations_live(self, False)
+		settings = frappe.get_doc("Przelewy24 Settings")
+		settings.update({"enabled": 1, "pos_id": "12345", "report_key": "key"})
+		with (
+			patch.object(Przelewy24Client, "test_access") as test_access,
+			patch.object(frappe, "msgprint") as said,
+		):
+			settings.save()
+		test_access.assert_not_called()
+		self.assertIn("integrations_live", said.call_args.args[0])
+		self.assertTrue(frappe.db.get_single_value("Przelewy24 Settings", "enabled"))
 
 	def test_a_disabled_one_asks_nothing(self):
 		with patch.object(Przelewy24Client, "test_access") as test_access:

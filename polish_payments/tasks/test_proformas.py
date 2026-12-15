@@ -26,6 +26,7 @@ from polish_payments.tests.fixtures import (
 	make_fiscal_year,
 	make_sales_order,
 	make_server,
+	set_integrations_live,
 )
 
 ORDER_DATE = add_days(today(), -1)
@@ -57,7 +58,8 @@ class ProformaCase(IntegrationTestCase):
 		settings.email_customers = 0
 		settings.save()
 
-		# The shop's orders by id, read through conduit
+		# The shop's orders by id, read through conduit, from a site that may read the shop
+		set_integrations_live(self)
 		self.wc_orders = {}
 		self.patch(
 			check_payments,
@@ -193,6 +195,25 @@ class TestMakeProforma(ProformaCase):
 		del self.wc_orders[sales_order.woocommerce_id]
 		self.assertIsNone(proformas.make_proforma(sales_order.name))
 
+	def test_a_job_whose_sales_order_is_gone_or_cancelled_does_nothing(self):
+		# Queued after commit, it may run after its Sales Order was cancelled or deleted, or after the attempt
+		# that queued it was rolled back
+		cancelled = self.add_order(woocommerce_id=7104)
+		cancelled.cancel()
+		for name in ("SAL-ORD-NOT-THERE", cancelled.name):
+			with self.subTest(name=name):
+				self.assertIsNone(proformas.make_proforma(name))
+				self.assertIsNone(proformas.remake_proforma(name))
+		self.assertFalse(self.get_proformas(cancelled.name))
+		frappe.log_error.assert_not_called()
+
+	def test_the_shop_is_not_read_while_integrations_are_off(self):
+		set_integrations_live(self, False)
+		sales_order = self.add_order()
+		self.assertIsNone(proformas.make_proforma(sales_order.name))
+		check_payments.load_orders.assert_not_called()
+		self.assertFalse(self.get_proformas(sales_order.name))
+
 	def test_not_for_a_paid_or_closed_order(self):
 		paid = self.add_order(woocommerce_id=7102)
 		frappe.db.set_value("Sales Order", paid.name, "advance_paid", paid.grand_total)
@@ -250,6 +271,20 @@ class TestSendProforma(ProformaCase):
 		name = proformas.make_proforma(sales_order.name)
 		self.assertEqual(self.get_proformas(sales_order.name), [name])
 		frappe.log_error.assert_called_once()
+
+	def test_a_failed_send_queues_nothing_for_the_commit(self):
+		self.add_email_account()
+		sales_order = self.add_order()
+		name = proformas.make_proforma(sales_order.name)
+		queued = len(frappe.db.after_commit)
+
+		def queue_then_fail(proforma, recipient):
+			frappe.db.after_commit.add(lambda: None)
+			raise frappe.ValidationError("No PDF")
+
+		self.send.side_effect = queue_then_fail
+		self.assertFalse(proformas.send_proforma(name, CONTACT_EMAIL))
+		self.assertEqual(len(frappe.db.after_commit), queued)
 
 
 class TestUnpaidBankTransfers(ProformaCase):

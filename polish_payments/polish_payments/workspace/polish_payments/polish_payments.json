@@ -1,7 +1,7 @@
 {
  "app": "polish_payments",
  "charts": [],
- "content": "[{\"id\": \"ppcard0000\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Payments to Review\", \"col\": 3}}, {\"id\": \"ppcard0001\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Refused Payments\", \"col\": 3}}, {\"id\": \"ppcard0002\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Unpaid Bank Transfers\", \"col\": 3}}, {\"id\": \"ppcard0003\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Processor Fees\", \"col\": 3}}, {\"id\": \"ppspacer01\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"ppshort000\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Payment Confirmation\", \"col\": 3}}, {\"id\": \"ppshort001\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Proforma Invoice\", \"col\": 3}}, {\"id\": \"ppshort002\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Integration Requests\", \"col\": 3}}, {\"id\": \"ppshort003\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Polish Payments Settings\", \"col\": 3}}, {\"id\": \"ppspacer02\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"pplinks000\", \"type\": \"card\", \"data\": {\"card_name\": \"Payments\", \"col\": 4}}, {\"id\": \"pplinks001\", \"type\": \"card\", \"data\": {\"card_name\": \"Providers\", \"col\": 4}}, {\"id\": \"pplinks002\", \"type\": \"card\", \"data\": {\"card_name\": \"Setup\", \"col\": 4}}]",
+ "content": "[{\"id\": \"ppcard0000\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Payments to Review\", \"col\": 3}}, {\"id\": \"ppcard0001\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Refused Payments\", \"col\": 3}}, {\"id\": \"ppcard0002\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Unpaid Bank Transfers\", \"col\": 3}}, {\"id\": \"ppcard0003\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Processor Fees\", \"col\": 3}}, {\"id\": \"ppcard0004\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Paid Orders Not Invoiced\", \"col\": 3}}, {\"id\": \"ppcard0005\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Totals Risen After Payment\", \"col\": 3}}, {\"id\": \"ppcard0006\", \"type\": \"number_card\", \"data\": {\"number_card_name\": \"Refunds After Booking\", \"col\": 3}}, {\"id\": \"ppspacer01\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"ppshort000\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Payment Confirmation\", \"col\": 3}}, {\"id\": \"ppshort001\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Proforma Invoice\", \"col\": 3}}, {\"id\": \"ppshort002\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Integration Requests\", \"col\": 3}}, {\"id\": \"ppshort003\", \"type\": \"shortcut\", \"data\": {\"shortcut_name\": \"Polish Payments Settings\", \"col\": 3}}, {\"id\": \"ppspacer02\", \"type\": \"spacer\", \"data\": {\"col\": 12}}, {\"id\": \"pplinks000\", \"type\": \"card\", \"data\": {\"card_name\": \"Payments\", \"col\": 4}}, {\"id\": \"pplinks001\", \"type\": \"card\", \"data\": {\"card_name\": \"Providers\", \"col\": 4}}, {\"id\": \"pplinks002\", \"type\": \"card\", \"data\": {\"card_name\": \"Setup\", \"col\": 4}}]",
  "creation": "2026-12-12 18:00:00.000000",
  "custom_blocks": [],
  "docstatus": 0,
@@ -102,7 +102,7 @@
    "type": "Link"
   }
  ],
- "modified": "2026-12-13 12:00:00.000000",
+ "modified": "2026-12-15 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Polish Payments",
@@ -122,6 +122,18 @@
   {
    "label": "Processor Fees",
    "number_card_name": "Processor Fees"
+  },
+  {
+   "label": "Paid Orders Not Invoiced",
+   "number_card_name": "Paid Orders Not Invoiced"
+  },
+  {
+   "label": "Totals Risen After Payment",
+   "number_card_name": "Totals Risen After Payment"
+  },
+  {
+   "label": "Refunds After Booking",
+   "number_card_name": "Refunds After Booking"
   }
  ],
  "owner": "Administrator",

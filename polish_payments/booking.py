@@ -73,6 +73,14 @@ def order_lock(sales_order: str):
 		yield
 
 
+def is_submitted(doctype: str, name: str) -> bool:
+	"""
+	Whether the document exists and is submitted: what a job queued after commit checks first, as it may run
+	after its document was cancelled or deleted, or after the attempt that queued it was rolled back
+	"""
+	return frappe.db.get_value(doctype, name, "docstatus") == 1
+
+
 def get_order_payments(sales_order: str) -> list[str]:
 	"""
 	The Payment Entries, drafts included, that pay a Sales Order directly or through its invoices
