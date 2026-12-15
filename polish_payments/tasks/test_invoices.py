@@ -1,7 +1,7 @@
 from unittest.mock import patch
 
 import frappe
-from frappe.utils import getdate, today
+from frappe.utils import getdate, now, today
 
 from polish_payments.booking import book_advance_payment
 from polish_payments.payment_methods import PRZELEWY24, SETTINGS
@@ -16,6 +16,13 @@ class TestInvoices(CheckCase):
 		# The jobs queued after commit, which a test never reaches: it calls the job itself
 		self.enqueue = patch.object(frappe, "enqueue").start()
 		self.addCleanup(patch.stopall)
+
+	def order_placed_with(self, tax_id: str | None):
+		"""
+		The NIP conduit keeps of the order (None: an older conduit, which keeps none), whether or not the
+		site's conduit has the field
+		"""
+		self.patch(invoices, "get_order_tax_id", return_value=tax_id)
 
 	def queued_invoices(self) -> list[str]:
 		return [
@@ -136,7 +143,105 @@ class TestInvoices(CheckCase):
 		frappe.db.set_single_value(SETTINGS, "print_receipts_before_invoices", 1)
 		sales_order = self.add_order()
 		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "PL5260250995")
+		self.order_placed_with("5260250995")
 		check_payments.check_payments()
 		invoice = frappe.get_doc("Sales Invoice", make_invoice(sales_order.name))
 		self.assertEqual(invoice.tax_id, "PL5260250995")
 		self.assertEqual(invoice.docstatus, 1)
+
+	def test_a_private_order_on_a_companys_customer_is_left_to_a_person(self):
+		sales_order = self.add_order()
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "PL5260250995")
+		self.order_placed_with("")
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		# The job runs on every change of the Sales Order: one comment says it
+		self.assertIsNone(make_invoice(sales_order.name))
+		self.assertIsNone(make_invoice(sales_order.name))
+		self.assertFalse(frappe.get_all("Sales Invoice Item", filters={"sales_order": sales_order.name}))
+		reason = (
+			f"its order was placed with NIP none, but its Customer {sales_order.customer} has PL5260250995"
+		)
+		self.assertEqual(get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)), reason)
+		comments = frappe.get_all(
+			"Comment",
+			filters={
+				"reference_doctype": "Sales Order",
+				"reference_name": sales_order.name,
+				"comment_type": "Comment",
+			},
+			pluck="content",
+		)
+		self.assertEqual(len([comment for comment in comments if reason in comment]), 1, comments)
+
+	def test_a_companys_order_on_a_customer_without_a_nip_is_left_to_a_person(self):
+		sales_order = self.add_order()
+		self.order_placed_with("PL5260250995")
+		check_payments.check_payments()
+		self.assertIsNone(make_invoice(sales_order.name))
+		self.assertEqual(
+			get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)),
+			f"its order was placed with NIP PL5260250995, but its Customer {sales_order.customer} has none",
+		)
+
+	def test_the_same_nip_written_otherwise_is_the_same_buyer(self):
+		sales_order = self.add_order()
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "5260250995")
+		self.order_placed_with("PL 526-025-09-95")
+		check_payments.check_payments()
+		self.assertTrue(make_invoice(sales_order.name))
+
+	def test_a_private_order_on_a_private_customer_is_invoiced(self):
+		sales_order = self.add_order()
+		self.order_placed_with("")
+		check_payments.check_payments()
+		self.assertTrue(make_invoice(sales_order.name))
+
+	def test_without_conduits_field_the_customer_alone_decides(self):
+		sales_order = self.add_order()
+		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "PL5260250995")
+		self.order_placed_with(None)
+		check_payments.check_payments()
+		self.assertTrue(make_invoice(sales_order.name))
+
+	def test_the_order_tax_id_is_conduits_field_of_a_shops_order(self):
+		sales_order = frappe._dict(
+			woocommerce_server="shop", customer="C", woocommerce_tax_id=" PL5260250995 "
+		)
+		meta = frappe.get_meta("Sales Order")
+		with patch.object(type(meta), "has_field", return_value=True):
+			self.assertEqual(invoices.get_order_tax_id(sales_order), "PL5260250995")
+			self.assertEqual(
+				invoices.get_order_tax_id(frappe._dict(sales_order, woocommerce_tax_id=None)), ""
+			)
+			self.assertIsNone(invoices.get_order_tax_id(frappe._dict(sales_order, woocommerce_server=None)))
+		with patch.object(type(meta), "has_field", return_value=False):
+			self.assertIsNone(invoices.get_order_tax_id(sales_order))
+
+	def test_a_flagged_order_waits_until_a_person_marks_the_flag_dealt_with(self):
+		if not frappe.get_meta("Sales Order").has_field("woocommerce_sync_issue_checked_on"):
+			self.skipTest("conduit keeps no sync issues on the Sales Order")
+		sales_order = self.add_order()
+		self.order_placed_with("")
+		frappe.db.set_value(
+			"Sales Order",
+			sales_order.name,
+			"woocommerce_sync_issue",
+			"Placed as Jan Kowalski, but its Customer is Anna Nowak: check who bought it before invoicing",
+		)
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		self.assertIsNone(make_invoice(sales_order.name))
+		self.assertEqual(
+			get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)),
+			"it has a WooCommerce sync issue, not yet marked dealt with",
+		)
+
+		# conduit's mark_sync_issue_checked writes it with db_set, which queues the job again
+		self.enqueue.reset_mock()
+		doc = frappe.get_doc("Sales Order", sales_order.name)
+		doc.db_set(
+			{"woocommerce_sync_issue_checked_by": "Administrator", "woocommerce_sync_issue_checked_on": now()}
+		)
+		self.assertIn(sales_order.name, self.queued_invoices())
+		self.assertTrue(make_invoice(sales_order.name))
