@@ -433,22 +433,105 @@ class TestRefundedAndTotalRose(SweepCase):
 		self.assertEqual(confirmation.issue, "Refunded and Total Rose")
 		self.assertIn("rose", confirmation.issue_message)
 
-	def test_a_refund_marked_dealt_with_is_not_undone_by_a_total_that_rose(self):
-		sales_order = self.add_order()
-		check_payments.check_payments()
+	def refund_and_mark(self, sales_order):
 		self.refund()
 		sweep.sweep()
 		mark_issue_checked(self.get_confirmation(sales_order.name).name)
 
-		# The total rises since: both, a new issue, listed again once, then left as a person marks it
+	def assert_refund_dealt_with(self, sales_order):
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertTrue(confirmation.refund_checked_on)
+		self.assertNotIn(confirmation.name, sweep.get_state("refunded")["names"])
+		self.assertIsNone(invoices.get_refunded_confirmation(sales_order.name))
+		return confirmation
+
+	def test_a_refund_dealt_with_stays_so_while_the_total_rises_and_falls(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.refund_and_mark(sales_order)
+
+		# The total rises since: both, its risen total a new issue for a person, its refund still dealt with
+		self.rise(sales_order)
+		sweep.sweep()
+		confirmation = self.assert_refund_dealt_with(sales_order)
+		self.assertEqual(confirmation.issue, "Refunded and Total Rose")
+		self.assertFalse(confirmation.issue_checked_on)
+		self.assertEqual(self.get_lists(confirmation.name), {"needs_review", "total_rose"})
+
+		# It falls again before anyone looks: the refund alone, as dealt with as it was
+		self.rise(sales_order, grand_total=1234.5)
+		sweep.sweep()
+		confirmation = self.assert_refund_dealt_with(sales_order)
+		self.assertEqual(confirmation.issue, "Refunded")
+		self.assertTrue(confirmation.issue_checked_on)
+		self.assertEqual(self.get_lists(confirmation.name), set())
+
+	def test_a_changed_amount_reopens_only_the_risen_total(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.rise(sales_order)
+		self.refund()
+		sweep.sweep()
+		mark_issue_checked(self.get_confirmation(sales_order.name).name)
+
+		self.rise(sales_order, grand_total=1600)
+		sweep.sweep()
+		confirmation = self.assert_refund_dealt_with(sales_order)
+		self.assertEqual(confirmation.issue, "Refunded and Total Rose")
+		self.assertIn("365,50", confirmation.issue_message.replace(".", ","))
+		self.assertFalse(confirmation.issue_checked_on)
+		self.assertEqual(self.get_lists(confirmation.name), {"needs_review", "total_rose"})
+
+	def test_a_new_refund_opens_the_refund_again(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.refund_and_mark(sales_order)
+		confirmation = self.get_confirmation(sales_order.name)
+		sweep.flag_refund(
+			confirmation.name, frappe._dict(name="Przelewy24"), frappe._dict(processor_status="3 returned")
+		)
+		confirmation.reload()
+		self.assertFalse(confirmation.refund_checked_on or confirmation.issue_checked_on)
+		self.assertTrue(invoices.get_refunded_confirmation(sales_order.name))
+
+	def test_a_blank_line_in_the_processors_words_does_not_split_the_flags(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
 		self.rise(sales_order)
 		sweep.sweep()
 		confirmation = self.get_confirmation(sales_order.name)
+		said = "returned\n\nby the shop"
+		sweep.flag_refund(
+			confirmation.name, frappe._dict(name="Przelewy24"), frappe._dict(processor_status=said)
+		)
+		confirmation.reload()
 		self.assertEqual(confirmation.issue, "Refunded and Total Rose")
-		self.assertFalse(confirmation.issue_checked_on)
-		mark_issue_checked(confirmation.name)
+		self.assertIn(said, confirmation.refund_message)
+
+		# The next day the same, and once the total falls, the refund's own words alone
 		sweep.sweep()
-		self.assertTrue(self.get_confirmation(sales_order.name).issue_checked_on)
+		self.assertEqual(self.get_confirmation(sales_order.name).issue_message, confirmation.issue_message)
+		self.rise(sales_order, grand_total=1234.5)
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.issue, "Refunded")
+		self.assertEqual(confirmation.issue_message, confirmation.refund_message)
+		self.assertIn(said, confirmation.issue_message)
+
+	def test_the_patch_keeps_a_refund_marked_before(self):
+		from polish_payments.patches import keep_refund_flags_apart
+
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.refund_and_mark(sales_order)
+		confirmation = self.get_confirmation(sales_order.name)
+		# As one flagged before the refund was kept apart
+		frappe.db.set_value(
+			"Payment Confirmation", confirmation.name, {"refund_message": None, "refund_checked_on": None}
+		)
+		keep_refund_flags_apart.execute()
+		confirmation = self.assert_refund_dealt_with(sales_order)
+		self.assertEqual(confirmation.refund_message, confirmation.issue_message)
 
 	def test_once_the_order_owes_nothing_again_the_refund_flag_stays_as_marked(self):
 		sales_order = self.add_order()
