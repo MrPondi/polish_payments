@@ -43,7 +43,9 @@ doc_events = {
 		# the status when it lifts a hold (a person released the shop's order from on-hold), with db_set, which
 		# runs on_change
 		"on_change": "polish_payments.tasks.invoices.enqueue_invoice",
-		# What waits on it closed when it is cancelled
+		# A paid order's proforma isn't cancelled with it: the cancel is refused, saying why
+		"before_cancel": "polish_payments.sales_order.before_cancel",
+		# What waits on it closed when it is cancelled, and its unpaid proformas cancelled with it
 		"on_cancel": "polish_payments.sales_order.on_cancel",
 	},
 	"Sales Invoice": {

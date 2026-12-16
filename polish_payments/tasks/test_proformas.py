@@ -8,6 +8,7 @@ from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, add_to_date, now_datetime, today
 
+from polish_payments.booking import book_advance_payment
 from polish_payments.install import set_up
 from polish_payments.payment_methods import (
 	BANK_TRANSFER,
@@ -229,6 +230,102 @@ class TestMakeProforma(ProformaCase):
 		make_import_log(sales_order)
 		self.assertIsNone(proformas.make_proforma(sales_order.name))
 		self.assertFalse(self.get_proformas(sales_order.name))
+
+
+class TestCancelSalesOrder(ProformaCase):
+	"""
+	A Sales Order cancelled (conduit's, when the shop's order is cancelled, or a person's): its unpaid proformas
+	go with it, as a submitted one would stop the cancel; a paid one's stay, and the cancel is refused saying so
+	"""
+
+	def get_comments(self, sales_order) -> list[str]:
+		return frappe.get_all(
+			"Comment",
+			filters={
+				"reference_doctype": "Sales Order",
+				"reference_name": sales_order,
+				"comment_type": "Info",
+			},
+			pluck="content",
+		)
+
+	def pay(self, sales_order, amount=100):
+		return book_advance_payment(
+			frappe.get_doc("Sales Order", sales_order.name),
+			mode_of_payment=PRZELEWY24,
+			amount=amount,
+			paid_on=ORDER_DATE,
+			reference_no=f"CANCEL-TEST-{sales_order.name}",
+		)
+
+	def test_an_unpaid_orders_proformas_are_cancelled_with_it(self):
+		sales_order = self.add_order()
+		made = proformas.make_proforma(sales_order.name)
+		# One a person made from the Sales Order's button too
+		by_hand = proformas.create_proforma(sales_order).name
+		# A real cancel: the hook runs before Frappe looks for the documents that link to the order
+		frappe.get_doc("Sales Order", sales_order.name).cancel()
+		self.assertEqual(frappe.db.get_value("Sales Order", sales_order.name, "docstatus"), 2)
+		for name in (made, by_hand):
+			self.assertEqual(
+				frappe.db.get_value("Proforma Invoice", name, ["docstatus", "status"]), (2, "Cancelled")
+			)
+		self.assertTrue(
+			any(made in comment and by_hand in comment for comment in self.get_comments(sales_order.name))
+		)
+
+	def test_without_the_app_the_proforma_would_stop_the_cancel(self):
+		# What the hook mends: Frappe refuses to cancel an order its submitted proforma links to
+		sales_order = self.add_order()
+		proformas.make_proforma(sales_order.name)
+		with (
+			patch("polish_payments.sales_order.cancel_unpaid_proformas"),
+			self.assertRaises(frappe.LinkExistsError),
+		):
+			frappe.get_doc("Sales Order", sales_order.name).cancel()
+
+	def test_an_order_without_a_proforma_is_cancelled_as_before(self):
+		sales_order = self.add_order()
+		frappe.get_doc("Sales Order", sales_order.name).cancel()
+		self.assertEqual(frappe.db.get_value("Sales Order", sales_order.name, "docstatus"), 2)
+		self.assertFalse(self.get_comments(sales_order.name))
+
+	def test_a_paid_orders_proforma_stays_and_the_cancel_is_refused(self):
+		sales_order = self.add_order()
+		proforma = proformas.make_proforma(sales_order.name)
+		payment = self.pay(sales_order)
+		for unlink in (0, 1):
+			# Also when ERPNext unlinks the order's advances on its cancel, which would hide the payment
+			with self.subTest(unlink=unlink):
+				frappe.db.set_single_value(
+					"Accounts Settings", "unlink_advance_payment_on_cancelation_of_order", unlink
+				)
+				with self.assertRaises(frappe.ValidationError) as raised:
+					frappe.get_doc("Sales Order", sales_order.name).cancel()
+				self.assertIn(proforma, str(raised.exception))
+				self.assertIn(payment.name, str(raised.exception))
+				self.assertEqual(frappe.db.get_value("Sales Order", sales_order.name, "docstatus"), 1)
+				self.assertEqual(frappe.db.get_value("Proforma Invoice", proforma, "docstatus"), 1)
+
+	def test_an_order_paid_by_another_advance_keeps_its_proforma(self):
+		# A Journal Entry's advance, which only advance_paid shows
+		sales_order = self.add_order()
+		proforma = proformas.make_proforma(sales_order.name)
+		frappe.db.set_value("Sales Order", sales_order.name, "advance_paid", 100)
+		with self.assertRaises(frappe.ValidationError):
+			frappe.get_doc("Sales Order", sales_order.name).cancel()
+		self.assertEqual(frappe.db.get_value("Proforma Invoice", proforma, "docstatus"), 1)
+
+	def test_a_paid_order_cancelled_once_its_proforma_was_cancelled_by_hand(self):
+		sales_order = self.add_order()
+		proforma = proformas.make_proforma(sales_order.name)
+		payment = self.pay(sales_order)
+		frappe.db.set_single_value("Accounts Settings", "unlink_advance_payment_on_cancelation_of_order", 1)
+		frappe.get_doc("Proforma Invoice", proforma).cancel()
+		frappe.get_doc("Sales Order", sales_order.name).cancel()
+		self.assertEqual(frappe.db.get_value("Sales Order", sales_order.name, "docstatus"), 2)
+		# The payment is left to the person, unlinked by ERPNext
+		self.assertEqual(frappe.db.get_value("Payment Entry", payment.name, "docstatus"), 1)
 
 
 class TestSendProforma(ProformaCase):

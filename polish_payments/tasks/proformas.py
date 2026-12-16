@@ -4,7 +4,8 @@ after commit takes the order's gateway (conduit's id on the Sales Order, else th
 transfer Mode of Payment, makes a Proforma Invoice (ERPNext's own) of all its lines and submits it, which
 renders it with the default proforma print format ("Faktura proforma") and attaches the PDF. Once per Sales
 Order: another is made from ERPNext's own button on the Sales Order. When the lines of a Sales Order still
-unpaid change after its proforma (conduit's Update Items), the proforma is cancelled and made again.
+unpaid change after its proforma (conduit's Update Items), the proforma is cancelled and made again. When an
+unpaid Sales Order is cancelled, its proformas are cancelled with it; a paid one's cancel is refused, saying so.
 
 It is emailed to the Sales Order's contact email only while `email_customers` is ticked, the site has a
 default outgoing Email Account and emails aren't muted; otherwise it is left for a person to send from its
@@ -16,6 +17,7 @@ A bank transfer order whose job failed or never ran is queued again by the daily
 
 import frappe
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import send_proforma_email
+from frappe import _
 from frappe.query_builder import Case
 from frappe.utils import add_days, add_to_date, cint, cstr, flt, now_datetime, today
 
@@ -224,6 +226,71 @@ def create_proforma(sales_order):
 	proforma.insert()
 	proforma.submit()
 	return proforma
+
+
+def get_submitted_proformas(sales_order: str) -> list[str]:
+	return frappe.get_all(
+		"Proforma Invoice",
+		filters={"sales_order": sales_order, "docstatus": 1},
+		order_by="creation asc",
+		pluck="name",
+	)
+
+
+def get_order_payment_names(sales_order) -> list[str]:
+	"""
+	What pays a Sales Order, by name: its Payment Entries, drafts included, directly or through its invoices,
+	and else, when only its `advance_paid` says it is paid (a Journal Entry's advance), the order itself
+	"""
+	if payments := get_order_payments(sales_order.name):
+		return payments
+	return [sales_order.name] if flt(sales_order.advance_paid) > 0 else []
+
+
+def refuse_cancel_of_paid_proforma(sales_order) -> None:
+	"""
+	Sales Order before_cancel: a submitted proforma of an order something pays stays, as the customer paid on its
+	number, so the cancel is refused, saying so: a person settles the payment, and cancels the proforma by hand
+	to cancel the order anyway. An unpaid order's proformas are cancelled with it (`cancel_unpaid_proformas`).
+	Read before ERPNext's on_cancel, which may unlink the order's advances (Accounts Settings' "Unlink Advance
+	Payment on Cancellation of Order"). A cancel told to ignore links is let through, its proformas left.
+	"""
+	payments = get_order_payment_names(sales_order)
+	sales_order.flags.polish_payments_paid = bool(payments)
+	if sales_order.flags.ignore_links or not payments:
+		return
+	if proformas := get_submitted_proformas(sales_order.name):
+		frappe.throw(
+			_(
+				"Sales Order {0} is paid ({1}), so its proforma {2} isn't cancelled with it: the customer paid on its number. Settle the payment first; to cancel the order anyway, cancel the proforma by hand."
+			).format(sales_order.name, ", ".join(payments), ", ".join(proformas)),
+			title=_("The order's proforma was paid"),
+		)
+
+
+def cancel_unpaid_proformas(sales_order) -> list[str]:
+	"""
+	Sales Order on_cancel: its submitted proformas cancelled with it while nothing pays it, so Frappe's check of
+	the documents that link to it doesn't refuse the cancel (conduit's, when the shop's order is cancelled, or a
+	person's). Those of a paid order stay (`refuse_cancel_of_paid_proforma`). The names cancelled.
+	"""
+	paid = sales_order.flags.get("polish_payments_paid")
+	if paid is None:
+		paid = bool(get_order_payment_names(sales_order))
+	if paid:
+		return []
+	cancelled = []
+	for name in get_submitted_proformas(sales_order.name):
+		proforma = frappe.get_doc("Proforma Invoice", name)
+		proforma.flags.ignore_permissions = True
+		proforma.cancel()
+		cancelled.append(name)
+	if cancelled:
+		sales_order.add_comment(
+			"Info",
+			_("Proforma {0} cancelled with the order").format(", ".join(frappe.bold(n) for n in cancelled)),
+		)
+	return cancelled
 
 
 def can_email_customers() -> bool:
