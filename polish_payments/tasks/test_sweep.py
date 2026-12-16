@@ -207,6 +207,12 @@ class TestPaidByHand(SweepCase):
 		from polish_payments.przelewy24.client import Przelewy24AnswerError
 
 		sales_order = self.add_order_needing_review()
+		# Parked by the hourly check
+		frappe.db.set_value(
+			"Payment Confirmation",
+			self.get_confirmation(sales_order.name).name,
+			{"issue": check_payments.REQUEST_FAILED, "issue_message": "400: bad session"},
+		)
 		self.book_by_hand(sales_order.name)
 		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError("400: bad session")
 		sweep.sweep()
@@ -332,6 +338,19 @@ class TestRefund(SweepCase):
 		self.client.reset_mock()
 		sweep.sweep()
 		self.client.get_transaction_by_session_id.assert_not_called()
+
+	def test_a_refund_check_przelewy24_answers_oddly_is_logged_and_asked_again(self):
+		from polish_payments.przelewy24.client import Przelewy24AnswerError
+
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		frappe.log_error.reset_mock()
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError("400: bad session")
+		sweep.sweep()
+		frappe.log_error.assert_called_once()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.status, "Booked")
+		self.assertFalse(confirmation.issue)
 
 	def test_a_refund_of_a_payment_booked_by_hand_is_flagged_too(self):
 		sales_order = self.add_order(transaction={"amount": 123400})

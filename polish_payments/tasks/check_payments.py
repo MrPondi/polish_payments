@@ -14,13 +14,13 @@ under conduit's lock of the order, and what its processor said is kept in a Paym
   registry has the id already. Booked.
 - Waiting: asked again the next hour, while the Sales Order is within `lookback_days`.
 - Refused: nothing booked; the Sales Order gets a comment, as the customer has to pay another way.
-- Needs Review: anything that doesn't add up, for a person. Asked again the next hour, but when the processor
-  refused to answer about the order, or answered it oddly: that one isn't asked again until a person marks its
-  issue (Request Failed) dealt with.
+- Needs Review: anything that doesn't add up, for a person. Asked again the next hour.
 
 One order the processor fails to answer about never stops the others: it is logged and asked the next hour.
-Only a processor that refuses the credentials, or fails several orders in a row (an outage), isn't asked again
-in the run.
+Only a processor that refuses the credentials or the account, or fails several orders in a row (an outage),
+isn't asked again in the run. An order it refused to answer about, or answered oddly, while it answered others
+normally in the same run, is parked: Needs Review, flagged Request Failed, and not asked again until a person
+marks it dealt with.
 
 Nothing is asked while the site's `integrations_live` is off (`live.py`): the hourly run skips, the buttons say
 why.
@@ -37,13 +37,13 @@ from woocommerce_conduit.woocommerce.doctype.woocommerce_order.woocommerce_order
 
 from polish_payments.booking import (
 	BookingError,
+	ImportedOrders,
 	book_advance_payment,
 	describe_rounding,
 	find_booked_payment,
 	get_amount_owed,
 	get_order_payments,
 	get_unpayable_reason,
-	is_imported,
 	order_lock,
 )
 from polish_payments.live import skip_unless_live, throw_unless_live
@@ -98,15 +98,18 @@ KEPT_FIELDS = (
 	"issue_message",
 	"issue_checked_on",
 )
+# The processor_status of a confirmation whose request failed
+STATUS_REQUEST_FAILED = "request failed"
 
 
 def check_payments(processor: str | None = None) -> None:
 	"""
 	Scheduler (hourly_long): check the unpaid Sales Orders of the enabled processors, or of the one named. Each
 	order is committed when checked, under its lock, and one that fails is rolled back and logged, without
-	stopping the others: one the processor couldn't be asked about is asked again the next run, and one it refused
-	to answer about is Needs Review (`ask`). Only a processor that can't be asked at all, or that failed to answer
-	about several orders in a row, isn't asked again in this run (`Outages`).
+	stopping the others: the next run asks it again. A processor that can't be asked at all, or that failed to
+	answer about several orders in a row, isn't asked again in this run (`Outages`). An order whose request
+	failed (UnexpectedAnswer) is parked once the run is done, but only when the processor answered another
+	order normally in the run: the fault is then the order's, not the processor's.
 	"""
 	processors = get_enabled_processors()
 	if processor:
@@ -131,32 +134,52 @@ def check_payments(processor: str | None = None) -> None:
 				reference_name=sales_order,
 			)
 		else:
-			if confirmation:
+			if confirmation and confirmation.flags.answered:
 				outages.answered(processor)
+	for sales_order, processor, error in outages.get_orders_to_park():
+		try:
+			park_order(sales_order, processor, error)
+		except Exception:
+			rollback()
+			frappe.log_error(
+				f"Parking {sales_order}, whose request to {processor.name} failed, failed",
+				reference_doctype="Sales Order",
+				reference_name=sales_order,
+			)
 
 
 class Outages:
 	"""
-	The processors a run stops asking: one that can't be asked at all (ProcessorUnavailable: it refuses the
-	credentials), and one that MAX_FAILED_IN_A_ROW orders in a row couldn't be asked about, as it is down. An
-	order it couldn't be asked about is only logged and left: the next run asks again.
+	What a run learns of each processor. It stops asking one that can't be asked at all (ProcessorUnavailable:
+	it refuses the credentials or the account), and one that MAX_FAILED_IN_A_ROW orders in a row couldn't be
+	asked about, or got an unexpected answer for, as it is down. An order it couldn't be asked about is only
+	logged and left: the next run asks again. One that got an unexpected answer is kept, to be parked when the
+	processor answered another order as its API documents in the same run (`get_orders_to_park`).
 	"""
 
 	def __init__(self, run: str):
 		self.run = run
 		self.stopped = set()
 		self.failed_in_a_row = defaultdict(int)
+		# The processors that answered some order as their API documents
+		self.working = set()
+		self.unexpected = []
 
 	def skips(self, processor: Processor) -> bool:
 		return processor.name in self.stopped
 
 	def answered(self, processor: Processor) -> None:
+		"""
+		The processor answered an order as its API documents
+		"""
 		self.failed_in_a_row[processor.name] = 0
+		self.working.add(processor.name)
 
 	def failed(self, processor: Processor, error: ProcessorError, sales_order: str) -> None:
 		"""
-		Log that the processor couldn't be asked about the order, and stop asking it in this run when it can't
-		be asked at all, or is down. Call it while handling the error, so its log has the traceback.
+		Log that the processor couldn't be asked about the order, or answered it unexpectedly, and stop asking it
+		in this run when it can't be asked at all, or is down. Call it while handling the error, so its log has
+		the traceback.
 		"""
 		self.failed_in_a_row[processor.name] += 1
 		stops = (
@@ -165,12 +188,21 @@ class Outages:
 		)
 		if stops:
 			self.stopped.add(processor.name)
+		if isinstance(error, UnexpectedAnswer):
+			self.unexpected.append((sales_order, processor, error))
 		frappe.log_error(
 			f"{self.run}: {processor.name} couldn't be asked"
 			+ (", so it isn't asked again in this run" if stops else f" about {sales_order}"),
 			reference_doctype="Sales Order",
 			reference_name=sales_order,
 		)
+
+	def get_orders_to_park(self) -> list:
+		"""
+		(Sales Order, processor, error) of the orders whose request failed, of the processors
+		that answered another order as their API documents in the run
+		"""
+		return [found for found in self.unexpected if found[1].name in self.working]
 
 
 def commit():
@@ -221,14 +253,21 @@ def get_orders_to_check(processors: dict[str, Processor]):
 			processors
 		):
 			continue
-		# A WooCommerce Order Import's Sales Order is a person's to finish
-		if get_amount_owed(row) > 0 and not get_order_payments(row.name) and not is_imported(row.name):
+		if get_amount_owed(row) > 0:
 			by_server[row.woocommerce_server].append(row)
 
 	meta_keys = sorted({key for processor in processors.values() for key in processor.meta_keys})
 	not_asked = get_orders_not_asked()
+	imported = ImportedOrders()
 	for server, rows in by_server.items():
-		rows = [row for row in rows if row.name not in not_asked]
+		# Not one paid, parked, or a WooCommerce Order Import's, which people finish by hand
+		rows = [
+			row
+			for row in rows
+			if row.name not in not_asked
+			and not imported.has(row.name, row.woocommerce_server, row.woocommerce_id)
+			and not get_order_payments(row.name)
+		]
 		if not rows:
 			continue
 		try:
@@ -273,41 +312,64 @@ def check_order(sales_order_name: str, wc_order, processor: Processor):
 	the Payment Confirmation. All under conduit's lock of the order, as a pull may cancel, close or amend the
 	Sales Order meanwhile, and committed before the lock is let go: a pull waiting for it then sees the payment,
 	and closes, rather than cancels, an order the shop cancelled. None when the Sales Order takes no payment
-	any more.
+	any more. The confirmation's `flags.answered` says whether the processor answered as its API documents.
 
 	Raises:
-		ProcessorError: The processor couldn't be asked
+		ProcessorError: The processor couldn't be asked, or answered unexpectedly (UnexpectedAnswer)
 	"""
 	with order_lock(sales_order_name):
 		sales_order = frappe.get_doc("Sales Order", sales_order_name)
 		if get_unpayable_reason(sales_order):
 			return None
-		result = ask(processor, sales_order, wc_order)
+		result = processor.check(sales_order, wc_order)
 		payment_entry = None
 		if result.status == PAID:
 			result, payment_entry = book(sales_order, processor, result)
 		confirmation = record_confirmation(sales_order, processor, result, payment_entry)
 		commit()
+		confirmation.flags.answered = result.answered
 		return confirmation
 
 
-def ask(processor: Processor, sales_order, wc_order) -> CheckResult:
+def park_order(sales_order_name: str, processor: Processor, error: UnexpectedAnswer):
 	"""
-	What the processor says about the order. When it refused to answer about it, or answered as its API doesn't
-	say, asking again won't change that: it is Needs Review, with the processor's message, and `request_failed`.
-
-	Raises:
-		ProcessorError: The processor couldn't be asked
+	Park an order whose request failed while the processor answered others: its confirmation (the latest of the
+	processor's for the Sales Order, else a new one) is Needs Review, with the processor's message, and flagged
+	Request Failed, so the hourly check doesn't ask about it again until a person marks it dealt with. Under the
+	order's lock, and committed before it is let go. None when the Sales Order takes no payment any more.
 	"""
-	try:
-		return processor.check(sales_order, wc_order)
-	except UnexpectedAnswer as error:
-		return CheckResult(
-			NEEDS_REVIEW,
-			processor_status=_("request failed"),
-			message=strip_html(cstr(error)),
-			request_failed=True,
+	with order_lock(sales_order_name):
+		sales_order = frappe.get_doc("Sales Order", sales_order_name)
+		if get_unpayable_reason(sales_order):
+			return None
+		latest = frappe.get_all(
+			"Payment Confirmation",
+			filters={"sales_order": sales_order_name, "processor": processor.name},
+			order_by="creation desc",
+			pluck="name",
+			limit=1,
 		)
+		confirmation = record_confirmation(
+			sales_order,
+			processor,
+			get_request_failed_result(error),
+			None,
+			name=latest[0] if latest else None,
+		)
+		commit()
+		return confirmation
+
+
+def get_request_failed_result(error: UnexpectedAnswer) -> CheckResult:
+	"""
+	What is kept of an order whose request failed: Needs Review, with the processor's message
+	"""
+	return CheckResult(
+		NEEDS_REVIEW,
+		processor_status=STATUS_REQUEST_FAILED,
+		message=strip_html(cstr(error)),
+		request_failed=True,
+	)
 
 
 def book(sales_order, processor: Processor, result: CheckResult) -> tuple[CheckResult, str | None]:
@@ -476,7 +538,8 @@ def record_confirmation(
 		doc.fee = result.fee
 	if payment_entry:
 		doc.payment_entry = payment_entry
-	# Not asked again until a person marks it dealt with, which a new failure undoes; an answer clears it
+	# Not asked again until a person marks it dealt with, which a new failure undoes; an answer clears it, on
+	# every confirmation of the order's (a parked one may be another than the one the answer is kept on)
 	if result.request_failed:
 		doc.update(
 			{
@@ -489,6 +552,8 @@ def record_confirmation(
 		)
 	elif doc.issue == REQUEST_FAILED:
 		doc.update({"issue": None, "issue_message": None, "issue_checked_on": None})
+	if not result.request_failed:
+		clear_request_failed(sales_order.name, processor.name, but=doc.name)
 
 	checked_at = now_datetime()
 	if doc.is_new() or any(not same(before[fieldname], doc.get(fieldname)) for fieldname in KEPT_FIELDS):
@@ -506,6 +571,26 @@ def record_confirmation(
 			),
 		)
 	return doc
+
+
+def clear_request_failed(sales_order: str, processor: str, but: str | None = None) -> None:
+	"""
+	Unpark the Sales Order's confirmations of the processor whose request failed, as it answered since
+	"""
+	for name in frappe.get_all(
+		"Payment Confirmation",
+		filters={
+			"sales_order": sales_order,
+			"processor": processor,
+			"issue": REQUEST_FAILED,
+			"name": ["!=", but or ""],
+		},
+		pluck="name",
+	):
+		doc = frappe.get_doc("Payment Confirmation", name)
+		doc.update({"issue": None, "issue_message": None, "issue_checked_on": None})
+		doc.flags.ignore_permissions = True
+		doc.save()
 
 
 def same(stored, value) -> bool:

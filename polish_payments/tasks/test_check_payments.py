@@ -8,13 +8,14 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
 from polish_payments import live
-from polish_payments.booking import is_imported
+from polish_payments.booking import ImportedOrders, is_imported
 from polish_payments.install import set_up
 from polish_payments.live import read_setting
 from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
 from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
 	mark_issue_checked,
 )
+from polish_payments.processors import get_processor
 from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.client import Przelewy24AnswerError, Przelewy24Error, Przelewy24Unavailable
 from polish_payments.tasks import check_payments, invoices
@@ -367,13 +368,17 @@ class TestFailures(CheckCase):
 		self.client.get_transaction_by_session_id.side_effect = answer
 
 	def test_refused_credentials_stop_the_run(self):
-		first = self.add_order(woocommerce_id=7001)
-		self.add_order(woocommerce_id=7002)
-		self.client.get_transaction_by_session_id.side_effect = Przelewy24Unavailable("401")
-		check_payments.check_payments()
-		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 1)
-		self.assertFalse(self.get_confirmation(first.name))
-		frappe.log_error.assert_called_once()
+		for woocommerce_id, refusal in ((7001, "401: Incorrect authentication"), (7003, "403: Forbidden")):
+			with self.subTest(refusal=refusal):
+				frappe.log_error.reset_mock()
+				self.client.reset_mock()
+				self.add_order(woocommerce_id=woocommerce_id)
+				self.add_order(woocommerce_id=woocommerce_id + 1)
+				self.client.get_transaction_by_session_id.side_effect = Przelewy24Unavailable(refusal)
+				check_payments.check_payments()
+				self.assertEqual(self.client.get_transaction_by_session_id.call_count, 1)
+				self.assertFalse(frappe.get_all("Payment Confirmation", pluck="name"))
+				frappe.log_error.assert_called_once()
 
 	def test_an_order_przelewy24_could_not_be_asked_about_is_left_for_the_next_run(self):
 		first = self.add_order(woocommerce_id=7001)
@@ -405,27 +410,68 @@ class TestFailures(CheckCase):
 		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 5)
 		self.assert_booked(orders[2].name)
 
+	def test_odd_answers_alone_stop_the_run_and_park_nothing(self):
+		# Not JSON, as a proxy's error page: Przelewy24 answered no order as its API says, so the fault may be its
+		for woocommerce_id in range(7001, 7006):
+			self.add_order(woocommerce_id=woocommerce_id)
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError(
+			"Przelewy24 answered as its API doesn't say: <html>"
+		)
+		check_payments.check_payments()
+		# They count as failures in a row, and stop it
+		self.assertEqual(
+			self.client.get_transaction_by_session_id.call_count, check_payments.MAX_FAILED_IN_A_ROW
+		)
+		self.assertFalse(frappe.get_all("Payment Confirmation", pluck="name"))
+		self.assertEqual(frappe.log_error.call_count, check_payments.MAX_FAILED_IN_A_ROW)
+
+	def test_an_odd_answer_does_not_count_the_failures_again(self):
+		orders = [self.add_order(woocommerce_id=woocommerce_id) for woocommerce_id in range(7001, 7006)]
+		odd = Przelewy24AnswerError("Przelewy24 answered 400: Invalid sessionId")
+		down = Przelewy24Error("couldn't be reached")
+		self.answer_with({"7001_abc": down, "7002_abc": odd, "7003_abc": down})
+		check_payments.check_payments()
+		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 3)
+		self.assertFalse(self.get_confirmation(orders[3].name))
+
+	def test_an_odd_answer_with_no_other_answer_is_only_logged_and_asked_again(self):
+		first = self.add_order(woocommerce_id=7001)
+		second = self.add_order(woocommerce_id=7002)
+		odd = Przelewy24AnswerError("Przelewy24 answered 400: Invalid sessionId")
+		self.answer_with({"7001_abc": odd, "7002_abc": odd})
+		check_payments.check_payments()
+		self.assertFalse(self.get_confirmation(first.name))
+		self.assertFalse(self.get_confirmation(second.name))
+		self.assertEqual(frappe.log_error.call_count, 2)
+
+		self.client.reset_mock()
+		check_payments.check_payments()
+		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 2)
+
 	def test_an_order_przelewy24_refuses_to_answer_about_needs_review_until_a_person_says(self):
 		refused = self.add_order(woocommerce_id=7001)
 		other = self.add_order(woocommerce_id=7002, transaction={"orderId": 316000124})
 		self.answer_with({"7001_abc": Przelewy24AnswerError("Przelewy24 answered 400: Invalid sessionId")})
 		check_payments.check_payments()
+		# Przelewy24 answered another order, after this one: the fault is this order's
 		self.assert_booked(other.name)
 		confirmation = self.get_confirmation(refused.name)
 		self.assertEqual((confirmation.status, confirmation.issue), ("Needs Review", "Request Failed"))
 		self.assertIn("Invalid sessionId", confirmation.message)
 		self.assertIn("Invalid sessionId", confirmation.issue_message)
-		frappe.log_error.assert_not_called()
+		frappe.log_error.assert_called_once()
 
 		# Not asked again, hour after hour
 		self.client.reset_mock()
 		check_payments.check_payments()
 		self.client.get_transaction_by_session_id.assert_not_called()
 
-		# A person marks it dealt with: it is asked again, and a new failure puts it back
+		# A person marks it dealt with: it is asked again, and a new failure puts it back, as Przelewy24
+		# answered another order in the run
 		mark_issue_checked(confirmation.name)
+		self.add_order(woocommerce_id=7003, transaction={"orderId": 316000125, "status": 0})
 		check_payments.check_payments()
-		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 1)
+		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 2)
 		confirmation.reload()
 		self.assertEqual(confirmation.issue, "Request Failed")
 		self.assertIsNone(confirmation.issue_checked_on)
@@ -437,6 +483,51 @@ class TestFailures(CheckCase):
 		self.assert_booked(refused.name)
 		confirmation.reload()
 		self.assertFalse(confirmation.issue)
+
+	def test_a_parked_order_whose_transaction_was_known_is_unparked_by_an_answer(self):
+		waiting = self.add_order(woocommerce_id=7001, transaction={"status": 0})
+		check_payments.check_payments()
+		confirmation = self.get_confirmation(waiting.name)
+		self.assertEqual((confirmation.status, confirmation.external_id), ("Waiting", "316000123"))
+
+		# Parked on that confirmation, the one with the transaction's id, not on another without it
+		self.add_order(woocommerce_id=7002, transaction={"orderId": 316000124, "status": 0})
+		self.answer_with({"7001_abc": Przelewy24AnswerError("Przelewy24 answered 400: Invalid sessionId")})
+		check_payments.check_payments()
+		confirmation.reload()
+		self.assertEqual((confirmation.status, confirmation.issue), ("Needs Review", "Request Failed"))
+		self.assertEqual(self.get_confirmation(waiting.name).name, confirmation.name)
+
+		# Marked dealt with and answered, it is booked on it, and is no longer parked
+		mark_issue_checked(confirmation.name)
+		self.transactions["7001_abc"]["status"] = 2
+		self.answer_with({})
+		check_payments.check_payments()
+		self.assert_booked(waiting.name)
+		self.assertFalse(check_payments.get_orders_not_asked())
+
+	def test_an_answer_unparks_every_confirmation_of_the_order(self):
+		sales_order = self.add_order(woocommerce_id=7001, transaction={"status": 0})
+		check_payments.check_payments()
+		answered = self.get_confirmation(sales_order.name)
+		# One parked before the transaction's id was known, without it
+		processor = get_processor("Przelewy24")
+		parked = check_payments.record_confirmation(
+			sales_order,
+			processor,
+			check_payments.get_request_failed_result(Przelewy24AnswerError("400: Invalid sessionId")),
+			None,
+		)
+		self.assertNotEqual(parked.name, answered.name)
+		self.assertEqual(check_payments.get_orders_not_asked(), {sales_order.name})
+
+		# The Check Payments button asks it all the same, and the answer, kept on the other, unparks it
+		self.transactions["7001_abc"]["status"] = 2
+		result = check_payment(sales_order.name)
+		self.assertEqual((result["name"], result["status"]), (answered.name, "Booked"))
+		parked.reload()
+		self.assertFalse(parked.issue)
+		self.assertFalse(check_payments.get_orders_not_asked())
 
 
 class TestImported(CheckCase):
@@ -455,12 +546,22 @@ class TestImported(CheckCase):
 		imported.cancel()
 		amendment = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
 		self.assertTrue(is_imported(amendment.name))
+		# The same, read once for a run
+		read_once = ImportedOrders()
+		for sales_order, expected in ((imported, True), (other, False), (amendment, True)):
+			self.assertEqual(
+				read_once.has(sales_order.name, sales_order.woocommerce_server, sales_order.woocommerce_id),
+				expected,
+			)
 
 	def test_an_order_the_import_skipped_or_failed_is_not(self):
 		sales_order = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
 		for result in ("Skipped", "Failed"):
 			make_import_log(sales_order, result=result)
 		self.assertFalse(is_imported(sales_order.name))
+		self.assertFalse(
+			ImportedOrders().has(sales_order.name, sales_order.woocommerce_server, sales_order.woocommerce_id)
+		)
 
 
 class TestCheckOneOrder(CheckCase):
@@ -485,12 +586,11 @@ class TestCheckOneOrder(CheckCase):
 		self.client.get_transaction_by_session_id.side_effect = Przelewy24Unavailable("401")
 		self.assertRaisesRegex(frappe.ValidationError, "401", check_payment, sales_order.name)
 
-	def test_an_order_przelewy24_refuses_to_answer_about_needs_review(self):
+	def test_an_order_przelewy24_refuses_to_answer_about_says_so(self):
 		sales_order = self.add_order()
 		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError("400: bad")
-		result = check_payment(sales_order.name)
-		self.assertEqual(result["status"], "Needs Review")
-		self.assertIn("400: bad", result["message"])
+		self.assertRaisesRegex(frappe.ValidationError, "400: bad", check_payment, sales_order.name)
+		self.assertFalse(self.get_confirmation(sales_order.name))
 
 
 class TestCheckPaymentsNow(CheckCase):

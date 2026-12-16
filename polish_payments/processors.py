@@ -30,16 +30,17 @@ class ProcessorError(Exception):
 
 class ProcessorUnavailable(ProcessorError):
 	"""
-	The processor can't be asked at all: it refuses the credentials (401), or the site may not call it. A run
-	asks it nothing more.
+	The processor can't be asked at all: it refuses the credentials or the account (401, 403), or the site may not
+	call it. A run asks it nothing more.
 	"""
 
 
 class UnexpectedAnswer(ProcessorError):
 	"""
-	The processor refused the request about one order (any 4xx but 401, 404 and 429), or answered it as its API
-	doesn't say. Asking again won't change that: the order's confirmation is Needs Review with the processor's
-	message, and the hourly check doesn't ask about it again until a person marks it dealt with.
+	The processor refused the request about one order (a 4xx but 401, 403, 404, 408 and 429), or answered it as
+	its API doesn't say. It may be the order's, or a fault of the processor's own that every order gets: the
+	hourly check parks the order (Needs Review, not asked again until a person marks it dealt with) only when
+	the processor answered another order normally in the same run, and otherwise asks again the next run.
 	"""
 
 
@@ -76,7 +77,8 @@ class CheckResult:
 	transaction's id), WAITING, REFUSED or NEEDS_REVIEW, with its own status and a message for a person, and
 	what the processor kept of the payment (its fee, in the payment's currency), when it says, and whether it
 	says the payment was given back to the customer (`refunded`), which the daily sweep flags on a payment booked,
-	and whether it refused the request about the order, or answered it oddly (`request_failed`)
+	whether it refused the request about the order, or answered it oddly (`request_failed`), and whether it gave
+	an answer its API documents (`answered`)
 	"""
 
 	status: str
@@ -90,6 +92,9 @@ class CheckResult:
 	refunded: bool = False
 	# The processor refused the request about the order, or answered it oddly (UnexpectedAnswer)
 	request_failed: bool = False
+	# The processor answered as its API documents (a status it knows, or a transaction it doesn't know): the
+	# sign it works, which the hourly check needs before it parks an order whose request failed
+	answered: bool = False
 	details: dict = field(default_factory=dict)
 
 

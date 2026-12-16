@@ -115,11 +115,21 @@ class TestClient(IntegrationTestCase):
 				self.assertEqual(len(self.przelewy24.requests), 1)
 
 	def test_refused_credentials_are_an_error_with_przelewy24s_reason(self):
-		client = self.client(answer(401, {"error": "Incorrect authentication", "code": 401}))
-		# They stop a run
-		with self.assertRaisesRegex(ProcessorUnavailable, "Incorrect authentication"):
+		for status in (401, 403):
+			with self.subTest(status=status):
+				client = self.client(answer(status, {"error": "Incorrect authentication", "code": status}))
+				# They stop a run: no order can be asked about
+				with self.assertRaisesRegex(ProcessorUnavailable, "Incorrect authentication"):
+					client.get_transaction_by_session_id("8763_x")
+				self.assertEqual(len(self.przelewy24.requests), 1)
+
+	def test_a_request_that_timed_out_is_left_for_the_next_run(self):
+		client = self.client(answer(408, {"error": "Request Timeout"}))
+		with self.assertRaisesRegex(Przelewy24Error, "408") as raised:
 			client.get_transaction_by_session_id("8763_x")
+		# Not sent again, as a timeout isn't, and not the order's
 		self.assertEqual(len(self.przelewy24.requests), 1)
+		self.assertNotIsInstance(raised.exception, ProcessorUnavailable | UnexpectedAnswer)
 
 	def test_an_error_that_isnt_json_is_said_as_it_came(self):
 		client = self.client(answer(400, text="Bad request, really"))
@@ -127,7 +137,7 @@ class TestClient(IntegrationTestCase):
 			client.get_transaction_by_session_id("8763_x")
 
 	def test_any_other_refusal_is_the_orders_and_not_sent_again(self):
-		for status in (400, 403, 405, 409, 422):
+		for status in (400, 405, 409, 422):
 			with self.subTest(status=status):
 				client = self.client(answer(status, {"error": "No"}))
 				self.assertRaises(Przelewy24AnswerError, client.get_transaction_by_session_id, "8763_x")

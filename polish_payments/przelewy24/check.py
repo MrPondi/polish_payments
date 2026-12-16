@@ -72,6 +72,7 @@ def check(sales_order, wc_order) -> CheckResult:
 			NEEDS_REVIEW,
 			processor_status="not found",
 			message=_("Przelewy24 doesn't know the transaction of session {0}").format(session_id),
+			answered=True,
 		)
 	return read_transaction(transaction, session_id, wc_order, meta)
 
@@ -85,6 +86,8 @@ def read_transaction(transaction: dict, session_id: str, wc_order, meta: dict) -
 		external_id=cstr(order_id) if order_id else None,
 		fee=parse_fee(transaction.get("fee")),
 		details={key: transaction.get(key) for key in KEPT_FIELDS if key in transaction},
+		# A status Przelewy24 documents: it works, whatever this order's answer says
+		answered=status in STATUS_NAMES,
 	)
 
 	def needs_review(message: str) -> CheckResult:

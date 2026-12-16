@@ -5,8 +5,8 @@ only: it asks what became of a transaction, and never charges, refunds or change
 It takes Basic auth, the POS id and the panel's report key, through an httpx.Client of its own, whose way out
 is Przelewy24Transport. A request that Przelewy24 turns away as busy (429), that fails (5xx) or whose
 connection drops is sent again (`retries.get_retry_delay`, as conduit's WooCommerce client does). What still
-fails is raised as `read_json` says: refused credentials stop a run, a busy, failing or unreachable Przelewy24
-skips the order for this run, and any other refusal, or an odd answer, is the order's to review. Failed
+fails is raised as `read_json` says: refused credentials or account stop a run, a busy, failing or unreachable
+Przelewy24 skips the order for this run, and any other refusal, or an odd answer, is an unexpected answer. Failed
 requests, and all of them while the settings' Log All Requests is ticked, are kept as Integration Requests
 (service "Przelewy24"), written with `frappe.deferred_insert`, so a rolled-back job keeps its log. The report
 key, sent in the Authorization header, is never kept in them.
@@ -55,13 +55,15 @@ class Przelewy24Error(ProcessorError):
 
 class Przelewy24Unavailable(Przelewy24Error, ProcessorUnavailable):
 	"""
-	Przelewy24 can't be asked at all: it refuses the credentials (401), or the site or test may not call it
+	Przelewy24 can't be asked at all: it refuses the credentials or the account (401, 403), or the site or test
+	may not call it
 	"""
 
 
 class Przelewy24AnswerError(Przelewy24Error, UnexpectedAnswer):
 	"""
-	Przelewy24 refused the request (a 4xx but 401, 404 and 429), or didn't answer as its API says it does
+	Przelewy24 refused the request (a 4xx but 401, 403, 404, 408 and 429), or didn't answer as its API says it
+	does
 	"""
 
 
@@ -140,15 +142,16 @@ class Przelewy24Client:
 
 	def read_json(self, response: httpx.Response):
 		"""
-		The answer's JSON. An error is said as Przelewy24 says it: refused credentials (401) as unavailable, a
-		busy (429) or failing (5xx) Przelewy24, still so after the retries, as an error that may pass, and any
-		other refusal, or an answer that isn't JSON, as an unexpected answer, which asking again won't change.
+		The answer's JSON. An error is said as Przelewy24 says it: refused credentials or account (401, 403) as
+		unavailable, a request that timed out (408) or a busy (429) or failing (5xx) Przelewy24, still so after the
+		retries, as an error that may pass, and any other refusal, or an answer that isn't JSON, as an unexpected
+		answer.
 		"""
 		if response.is_error:
 			message = _("Przelewy24 answered {0}: {1}").format(response.status_code, describe_error(response))
-			if response.status_code == 401:
+			if response.status_code in (401, 403):
 				raise Przelewy24Unavailable(message)
-			if response.status_code == 429 or response.status_code >= 500:
+			if response.status_code in (408, 429) or response.status_code >= 500:
 				raise Przelewy24Error(message)
 			raise Przelewy24AnswerError(message)
 		try:
