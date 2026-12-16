@@ -9,7 +9,7 @@ from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
 	mark_issue_checked,
 )
-from polish_payments.tasks import check_payments, invoices, sweep
+from polish_payments.tasks import check_payments, invoices, proformas, sweep
 from polish_payments.tasks.invoices import get_uninvoiceable_reason, make_invoice
 from polish_payments.tasks.test_check_payments import CheckCase
 from polish_payments.tests.fixtures import make_import_log, set_integrations_live
@@ -102,6 +102,13 @@ class TestUninvoiced(SweepCase):
 		self.assertEqual(sweep.get_uninvoiced_orders(), [])
 		sweep.sweep()
 		self.assertFalse(self.has_invoice(sales_order.name))
+
+
+class TestMissingProforma(SweepCase):
+	def test_the_sweep_queues_the_missing_proformas_again(self):
+		with patch.object(proformas, "enqueue_missing_proformas") as enqueue_missing_proformas:
+			sweep.sweep()
+		enqueue_missing_proformas.assert_called_once_with()
 
 
 class TestPaidByHand(SweepCase):

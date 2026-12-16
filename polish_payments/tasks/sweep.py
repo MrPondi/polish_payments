@@ -14,6 +14,8 @@ The daily sweep of what got stuck after a payment, and the lists of what waits f
 - **The total rose after the payment was booked** (conduit's Update Items, when the shop's order changed): the
   confirmation is flagged Total Rose, and the Sales Order commented. Only flagged; the flag goes once the
   order owes nothing again, or is closed.
+- **A bank transfer order without its proforma**, whose job failed or never ran: queued again
+  (`proformas.enqueue_missing_proformas`). One still without counts on the Unpaid Bank Transfers card.
 - **A refund in the processor after the payment was booked:** the payments booked within `lookback_days` (by
   the app or by hand) are asked again; one the processor says was given back is flagged Refunded, and the app
   doesn't invoice its order until a person marks the flag dealt with. Only flagged.
@@ -47,7 +49,7 @@ from polish_payments.booking import (
 from polish_payments.live import skip_unless_live
 from polish_payments.payment_methods import SETTINGS
 from polish_payments.processors import ProcessorError, get_enabled_processors
-from polish_payments.tasks import check_payments, invoices
+from polish_payments.tasks import check_payments, invoices, proformas
 from polish_payments.tasks.check_payments import (
 	BOOKED,
 	DEFAULT_LOOKBACK_DAYS,
@@ -72,7 +74,8 @@ STATES = (UNINVOICED, "needs_review", UNSETTLED, "total_rose", "refunded")
 def sweep() -> None:
 	"""
 	Scheduler (daily_long): flag the totals that rose, ask the processors about the confirmations a person may
-	have to look at, and invoice again the orders paid and not invoiced. Each item is committed once done; one
+	have to look at, invoice again the orders paid and not invoiced, and queue again the proformas of the bank
+	transfer orders that have none. Each item is committed once done; one
 	that fails is rolled back and logged, without stopping the others.
 	"""
 	flag_risen_totals()
@@ -81,6 +84,7 @@ def sweep() -> None:
 	if not skip_unless_live("Polish Payments' daily sweep of the processors' payments"):
 		recheck_confirmations()
 	retry_invoices()
+	proformas.enqueue_missing_proformas()
 
 
 def commit():
