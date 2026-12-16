@@ -6,3 +6,4 @@
 # Patches added in this section will be executed after doctypes are migrated
 polish_payments.patches.set_payment_confirmation_fees
 polish_payments.patches.rename_receipt_switch
+polish_payments.patches.close_confirmations_of_cancelled_orders

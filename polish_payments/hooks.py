@@ -43,6 +43,8 @@ doc_events = {
 		# the status when it lifts a hold (a person released the shop's order from on-hold), with db_set, which
 		# runs on_change
 		"on_change": "polish_payments.tasks.invoices.enqueue_invoice",
+		# What waits on it closed when it is cancelled
+		"on_cancel": "polish_payments.sales_order.on_cancel",
 	},
 	"Sales Invoice": {
 		# Every invoice is dated when it is submitted

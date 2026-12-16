@@ -9,6 +9,7 @@ frappe.listview_settings["Payment Confirmation"] = {
 			"Paid by Hand": "green",
 			Refused: "red",
 			"Needs Review": "orange",
+			"Order Cancelled": "gray",
 		};
 		return [__(doc.status), colors[doc.status] || "gray", `status,=,${doc.status}`];
 	},
