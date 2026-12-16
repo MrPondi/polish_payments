@@ -377,7 +377,7 @@ class TestFailures(CheckCase):
 
 	def test_an_order_przelewy24_could_not_be_asked_about_is_left_for_the_next_run(self):
 		first = self.add_order(woocommerce_id=7001)
-		second = self.add_order(woocommerce_id=7002)
+		second = self.add_order(woocommerce_id=7002, transaction={"orderId": 316000124})
 		self.answer_with({"7001_abc": Przelewy24Error("503: busy")})
 		check_payments.check_payments()
 		self.assertFalse(self.get_confirmation(first.name))
@@ -407,7 +407,7 @@ class TestFailures(CheckCase):
 
 	def test_an_order_przelewy24_refuses_to_answer_about_needs_review_until_a_person_says(self):
 		refused = self.add_order(woocommerce_id=7001)
-		other = self.add_order(woocommerce_id=7002)
+		other = self.add_order(woocommerce_id=7002, transaction={"orderId": 316000124})
 		self.answer_with({"7001_abc": Przelewy24AnswerError("Przelewy24 answered 400: Invalid sessionId")})
 		check_payments.check_payments()
 		self.assert_booked(other.name)
@@ -446,14 +446,15 @@ class TestImported(CheckCase):
 
 	def test_its_own_sales_order_and_the_others_of_its_order_are_imported(self):
 		imported = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
-		# As an amendment of it is: another Sales Order of the same WooCommerce order
-		amendment = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
 		other = make_sales_order(woocommerce_id=7002, transaction_date=ORDER_DATE)
 		self.assertFalse(is_imported(imported.name))
 		make_import_log(imported, result="Paid")
 		self.assertTrue(is_imported(imported.name))
-		self.assertTrue(is_imported(amendment.name))
 		self.assertFalse(is_imported(other.name))
+		# Its amendment, made once it is cancelled, is another Sales Order of the same WooCommerce order
+		imported.cancel()
+		amendment = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
+		self.assertTrue(is_imported(amendment.name))
 
 	def test_an_order_the_import_skipped_or_failed_is_not(self):
 		sales_order = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
