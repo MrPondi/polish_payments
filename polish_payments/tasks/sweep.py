@@ -19,6 +19,9 @@ The daily sweep of what got stuck after a payment, and the lists of what waits f
 - **A refund in the processor after the payment was booked:** the payments booked within `lookback_days` (by
   the app or by hand) are asked again; one the processor says was given back is flagged Refunded, and the app
   doesn't invoice its order until a person marks the flag dealt with. Only flagged.
+- **Both**, a payment refunded whose order's total rose too: flagged Refunded and Total Rose, one flag that is
+  each of the two, and odd enough to be listed with the payments to review too. Neither overwrites the other,
+  so a person's mark lasts.
 
 None of it touches a Sales Order a WooCommerce Order Import made (`booking.is_imported`): people finish those by
 hand.
@@ -64,6 +67,11 @@ NEEDS_REVIEW = "Needs Review"
 # The issues the sweep flags on a confirmation, for a person
 TOTAL_ROSE = "Total Rose"
 REFUNDED = "Refunded"
+# Both at once, each flag's message kept, one after the other
+REFUNDED_AND_TOTAL_ROSE = "Refunded and Total Rose"
+REFUND_ISSUES = (REFUNDED, REFUNDED_AND_TOTAL_ROSE)
+TOTAL_ROSE_ISSUES = (TOTAL_ROSE, REFUNDED_AND_TOTAL_ROSE)
+MESSAGES_APART = "\n\n"
 # What get_order_total reads of a Sales Order
 GRAND_TOTALS = ["grand_total", "rounded_total"]
 # The states that wait for a person, as get_stuck_payments lists them
@@ -186,6 +194,7 @@ def flag_risen_totals() -> None:
 			confirmation.name,
 			confirmation.status,
 			confirmation.issue,
+			confirmation.issue_message,
 			confirmation.amount,
 			confirmation.currency,
 			payment_entry.docstatus.as_("payment_docstatus"),
@@ -200,7 +209,7 @@ def flag_risen_totals() -> None:
 		)
 		.where(
 			((confirmation.status == BOOKED) & (sales_order.docstatus == 1) & (payment_entry.docstatus == 1))
-			| (confirmation.issue == TOTAL_ROSE)
+			| confirmation.issue.isin(TOTAL_ROSE_ISSUES)
 		)
 	).run(as_dict=True)
 	imported = ImportedOrders()
@@ -211,6 +220,10 @@ def flag_risen_totals() -> None:
 
 
 def flag_risen_total(row) -> None:
+	"""
+	Flag Total Rose on a confirmation whose order owes something again, or unflag it, keeping a Refunded flag
+	"""
+	refund_message, _total_rose_message = get_issue_messages(row.issue, row.issue_message)
 	owed = flt(get_amount_owed(row), 2)
 	# A payment booked and still submitted, on an order still open, that owes something again
 	rose = (
@@ -222,10 +235,10 @@ def flag_risen_total(row) -> None:
 	)
 	if rose:
 		total = flt(row.rounded_total) or flt(row.grand_total)
-		set_issue(
+		flag_issues(
 			row.name,
-			TOTAL_ROSE,
-			_(
+			refund_message=refund_message,
+			total_rose_message=_(
 				"Its Sales Order's total rose to {0} after its payment of {1} was booked: it owes {2}. The app does nothing about it: take the rest from the customer, or settle it with them."
 			).format(
 				fmt_money(total, currency=row.currency),
@@ -233,8 +246,9 @@ def flag_risen_total(row) -> None:
 				fmt_money(owed, currency=row.currency),
 			),
 		)
-	elif row.issue == TOTAL_ROSE:
-		clear_issue(row.name)
+	elif row.issue in TOTAL_ROSE_ISSUES:
+		# Its Refunded flag stays, marked dealt with if it was: the refund is what a person dealt with
+		flag_issues(row.name, refund_message=refund_message, keep_checked=True)
 
 
 # Asking the processors again
@@ -311,7 +325,8 @@ def get_paid_by_hand_rows(processors: dict | None = None) -> list:
 def get_booked_rows(processors: dict) -> list:
 	"""
 	The confirmations of the processors whose payment was booked, by the app or by hand, within
-	`lookback_days`, not flagged Refunded already, and whose Sales Order is still submitted
+	`lookback_days`, not flagged Refunded already (alone, or with Total Rose), and whose Sales Order is still
+	submitted
 	"""
 	lookback_days = cint(frappe.db.get_single_value(SETTINGS, "lookback_days")) or DEFAULT_LOOKBACK_DAYS
 	rows = frappe.get_all(
@@ -319,7 +334,7 @@ def get_booked_rows(processors: dict) -> list:
 		filters={
 			"status": ["in", [BOOKED, PAID_BY_HAND]],
 			"processor": ["in", list(processors)],
-			"issue": ["!=", REFUNDED],
+			"issue": ["not in", REFUND_ISSUES],
 			"paid_at": [">=", add_days(today(), -lookback_days)],
 		},
 		fields=["name", "sales_order", "processor", "status", "woocommerce_server", "woocommerce_id"],
@@ -439,12 +454,18 @@ def check_refund(row, wc_order, processor):
 
 
 def flag_refund(confirmation: str, processor, result) -> None:
-	set_issue(
+	"""
+	Flag Refunded on a confirmation, keeping a Total Rose flag
+	"""
+	_refund_message, total_rose_message = get_issue_messages(
+		*frappe.db.get_value(CONFIRMATION, confirmation, ["issue", "issue_message"])
+	)
+	flag_issues(
 		confirmation,
-		REFUNDED,
-		_(
+		refund_message=_(
 			"{0} says the payment booked was given back ({1}). The app does nothing about it and won't invoice the order: settle it, and the order's invoice, by hand."
 		).format(processor.name, result.processor_status or result.message),
+		total_rose_message=total_rose_message,
 	)
 
 
@@ -458,15 +479,55 @@ def log_warning(message: str) -> None:
 # The flags
 
 
-def set_issue(confirmation: str, issue: str, message: str) -> None:
+def get_issue_messages(issue: str | None, message: str | None) -> tuple[str | None, str | None]:
+	"""
+	The messages of a confirmation's Refunded and Total Rose flags, each None when it hasn't that flag
+	"""
+	if issue == REFUNDED_AND_TOTAL_ROSE:
+		refund_message, _apart, total_rose_message = cstr(message).partition(MESSAGES_APART)
+		return refund_message, total_rose_message
+	return (message if issue == REFUNDED else None), (message if issue == TOTAL_ROSE else None)
+
+
+def flag_issues(
+	confirmation: str,
+	*,
+	refund_message: str | None = None,
+	total_rose_message: str | None = None,
+	keep_checked: bool = False,
+) -> None:
+	"""
+	Flag a confirmation Refunded, Total Rose, or both (Refunded and Total Rose, their messages one after the
+	other), or unflag it when neither is given. A flag is never lost to the other, so neither undoes a person's
+	mark by turns.
+	"""
+	if refund_message and total_rose_message:
+		set_issue(
+			confirmation,
+			REFUNDED_AND_TOTAL_ROSE,
+			f"{refund_message}{MESSAGES_APART}{total_rose_message}",
+			keep_checked=keep_checked,
+		)
+	elif refund_message:
+		set_issue(confirmation, REFUNDED, refund_message, keep_checked=keep_checked)
+	elif total_rose_message:
+		set_issue(confirmation, TOTAL_ROSE, total_rose_message, keep_checked=keep_checked)
+	else:
+		clear_issue(confirmation)
+
+
+def set_issue(confirmation: str, issue: str, message: str, keep_checked: bool = False) -> None:
 	"""
 	Flag an issue on a confirmation, for a person. A new issue, or the same one saying something new, is listed
-	again even when a person marked the earlier one dealt with; its Sales Order is commented on.
+	again even when a person marked the earlier one dealt with, unless `keep_checked` (a flag that only lost
+	what was settled already); its Sales Order is commented on.
 	"""
 	doc = frappe.get_doc(CONFIRMATION, confirmation)
 	if doc.issue == issue and doc.issue_message == message:
 		return
-	doc.update({"issue": issue, "issue_message": message, "issue_checked_on": None})
+	doc.update({"issue": issue, "issue_message": message})
+	if not keep_checked:
+		doc.issue_checked_on = None
 	doc.flags.ignore_permissions = True
 	doc.save()
 	if frappe.db.exists("Sales Order", doc.sales_order):
@@ -490,7 +551,7 @@ def clear_stale_refunds() -> None:
 	"""
 	names = frappe.get_all(
 		CONFIRMATION,
-		filters={"issue": REFUNDED, "status": ["not in", [BOOKED, PAID_BY_HAND]]},
+		filters={"issue": ["in", REFUND_ISSUES], "status": ["not in", [BOOKED, PAID_BY_HAND]]},
 		pluck="name",
 	)
 	run_each(names, clear_issue, lambda name: f"unflagging {name}")
@@ -499,13 +560,30 @@ def clear_stale_refunds() -> None:
 # What waits for a person
 
 
-def get_open_issues(issue: str) -> list[str]:
+def get_open_issues(issues) -> list[str]:
 	return frappe.get_all(
 		CONFIRMATION,
-		filters={"issue": issue, "issue_checked_on": ["is", "not set"]},
+		filters={"issue": ["in", issues], "issue_checked_on": ["is", "not set"]},
 		order_by="creation asc",
 		pluck="name",
 	)
+
+
+def get_payments_to_review() -> list[str]:
+	"""
+	The confirmations for a person to review: Needs Review, and those flagged Refunded and Total Rose, which no
+	one marked dealt with, as that is odd
+	"""
+	confirmation = frappe.qb.DocType(CONFIRMATION)
+	return (
+		frappe.qb.from_(confirmation)
+		.select(confirmation.name)
+		.where(
+			(confirmation.status == NEEDS_REVIEW)
+			| ((confirmation.issue == REFUNDED_AND_TOTAL_ROSE) & confirmation.issue_checked_on.isnull())
+		)
+		.orderby(confirmation.creation)
+	).run(pluck=True)
 
 
 def get_state(state: str) -> dict:
@@ -516,17 +594,18 @@ def get_state(state: str) -> dict:
 		names = get_uninvoiced_orders()
 		doctype, route_options = "Sales Order", {"name": ["in", names or [""]]}
 	elif state == "needs_review":
-		names = frappe.get_all(
-			CONFIRMATION, filters={"status": NEEDS_REVIEW}, order_by="creation asc", pluck="name"
-		)
-		doctype, route_options = CONFIRMATION, {"status": NEEDS_REVIEW}
+		names = get_payments_to_review()
+		doctype, route_options = CONFIRMATION, {"name": ["in", names or [""]]}
 	elif state == UNSETTLED:
 		names = [row.name for row in get_paid_by_hand_rows()]
 		doctype, route_options = CONFIRMATION, {"name": ["in", names or [""]]}
 	elif state in ("total_rose", "refunded"):
-		issue = TOTAL_ROSE if state == "total_rose" else REFUNDED
-		names = get_open_issues(issue)
-		doctype, route_options = CONFIRMATION, {"issue": issue, "issue_checked_on": ["is", "not set"]}
+		issues = list(TOTAL_ROSE_ISSUES if state == "total_rose" else REFUND_ISSUES)
+		names = get_open_issues(issues)
+		doctype, route_options = (
+			CONFIRMATION,
+			{"issue": ["in", issues], "issue_checked_on": ["is", "not set"]},
+		)
 	else:
 		frappe.throw(_("Unknown state {0}: one of {1}").format(state, ", ".join(STATES)))
 	return {
@@ -542,10 +621,11 @@ def get_state(state: str) -> dict:
 def get_stuck_payments() -> dict:
 	"""
 	What waits for a person after a payment, by state: `uninvoiced` (Sales Orders paid by the app and not
-	invoiced), `needs_review` (Payment Confirmations), `paid_by_hand_unsettled` (those of them whose order a
+	invoiced), `needs_review` (Payment Confirmations: Needs Review, and those flagged Refunded and Total Rose no
+	one marked dealt with), `paid_by_hand_unsettled` (those of them whose order a
 	person paid in full, which the sweep couldn't ask the processor about yet: integrations off, the shop or the
-	processor not answering), `total_rose` and `refunded` (Payment Confirmations whose flag no one marked dealt
-	with). Each has its `count`, the `names`, and the `route` and `route_options` of
+	processor not answering), `total_rose` and `refunded` (Payment Confirmations whose flag, alone or both at
+	once, no one marked dealt with). Each has its `count`, the `names`, and the `route` and `route_options` of
 	the list that shows them.
 	"""
 	check_read_permissions()
@@ -582,6 +662,15 @@ def get_risen_totals_card(filters: str | dict | list | None = None) -> dict:
 	Number Card (Custom): the payments booked whose order's total rose since, which opens them
 	"""
 	return get_card("total_rose")
+
+
+@frappe.whitelist()
+def get_payments_to_review_card(filters: str | dict | list | None = None) -> dict:
+	"""
+	Number Card (Custom): the payments for a person to review, Needs Review or both refunded and with a total
+	that rose since, which opens them
+	"""
+	return get_card("needs_review")
 
 
 @frappe.whitelist()

@@ -206,11 +206,11 @@ def get_refunded_confirmation(sales_order: str) -> str | None:
 	The Payment Confirmation of the Sales Order whose processor says its payment was refunded (the daily
 	sweep's flag), if any, while no person has marked it dealt with: then the usual rules apply again
 	"""
-	from polish_payments.tasks.sweep import REFUNDED
+	from polish_payments.tasks.sweep import REFUND_ISSUES
 
 	return frappe.db.get_value(
 		"Payment Confirmation",
-		{"sales_order": sales_order, "issue": REFUNDED, "issue_checked_on": ["is", "not set"]},
+		{"sales_order": sales_order, "issue": ["in", REFUND_ISSUES], "issue_checked_on": ["is", "not set"]},
 	)
 
 

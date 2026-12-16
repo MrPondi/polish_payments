@@ -64,6 +64,8 @@ class TestWorkspace(IntegrationTestCase):
 class TestPaymentCards(IntegrationTestCase):
 	def count(self, card_name) -> int:
 		card = frappe.get_doc("Number Card", card_name)
+		if card.type == "Custom":
+			return int(frappe.get_attr(card.method)()["value"])
 		return int(get_result(card.as_dict(), card.filters_json))
 
 	def add_confirmation(self, status, fee=0):

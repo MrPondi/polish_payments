@@ -362,6 +362,123 @@ class TestRefund(SweepCase):
 		self.assertEqual((confirmation.status, confirmation.issue), ("Paid by Hand", "Refunded"))
 
 
+class TestRefundedAndTotalRose(SweepCase):
+	"""
+	A payment refunded whose order's total rose too: both flags in one, which neither undoes, and listed with the
+	payments to review, as it is odd
+	"""
+
+	refund = TestRefund.refund
+
+	def rise(self, sales_order, grand_total=1500):
+		frappe.db.set_value("Sales Order", sales_order.name, "grand_total", grand_total)
+
+	def get_lists(self, confirmation) -> set[str]:
+		return {
+			state
+			for state in ("needs_review", "total_rose", "refunded")
+			if confirmation in sweep.get_state(state)["names"]
+		}
+
+	def test_both_are_flagged_and_listed_to_review(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.rise(sales_order)
+		self.refund()
+
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual((confirmation.status, confirmation.issue), ("Booked", "Refunded and Total Rose"))
+		self.assertIn("3 returned", confirmation.issue_message)
+		self.assertIn("rose", confirmation.issue_message)
+		self.assertEqual(self.get_lists(confirmation.name), {"needs_review", "total_rose", "refunded"})
+		self.assertIn(confirmation.name, sweep.get_payments_to_review_card()["route_options"]["name"][1])
+		# A refund: the app doesn't invoice the order
+		self.assertTrue(invoices.get_refunded_confirmation(sales_order.name))
+
+		# Each day the same: no flip, and a comment each once
+		comments = self.get_comments(sales_order.name)
+		sweep.sweep()
+		sweep.sweep()
+		self.assertEqual(self.get_confirmation(sales_order.name).issue, "Refunded and Total Rose")
+		self.assertEqual(self.get_comments(sales_order.name), comments)
+
+	def test_a_persons_mark_lasts(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.rise(sales_order)
+		self.refund()
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		mark_issue_checked(confirmation.name)
+
+		sweep.sweep()
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.issue, "Refunded and Total Rose")
+		self.assertTrue(confirmation.issue_checked_on)
+		self.assertEqual(self.get_lists(confirmation.name), set())
+		self.assertIsNone(invoices.get_refunded_confirmation(sales_order.name))
+
+	def test_a_total_that_rose_first_is_kept_when_the_refund_comes(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.rise(sales_order)
+		sweep.sweep()
+		self.assertEqual(self.get_confirmation(sales_order.name).issue, "Total Rose")
+
+		self.refund()
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.issue, "Refunded and Total Rose")
+		self.assertIn("rose", confirmation.issue_message)
+
+	def test_a_refund_marked_dealt_with_is_not_undone_by_a_total_that_rose(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.refund()
+		sweep.sweep()
+		mark_issue_checked(self.get_confirmation(sales_order.name).name)
+
+		# The total rises since: both, a new issue, listed again once, then left as a person marks it
+		self.rise(sales_order)
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.issue, "Refunded and Total Rose")
+		self.assertFalse(confirmation.issue_checked_on)
+		mark_issue_checked(confirmation.name)
+		sweep.sweep()
+		self.assertTrue(self.get_confirmation(sales_order.name).issue_checked_on)
+
+	def test_once_the_order_owes_nothing_again_the_refund_flag_stays_as_marked(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.rise(sales_order)
+		self.refund()
+		sweep.sweep()
+		mark_issue_checked(self.get_confirmation(sales_order.name).name)
+
+		self.rise(sales_order, grand_total=1234.5)
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.issue, "Refunded")
+		self.assertNotIn("rose", confirmation.issue_message)
+		self.assertTrue(confirmation.issue_checked_on)
+
+	def test_both_go_once_its_payment_is_cancelled(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.rise(sales_order)
+		self.refund()
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		frappe.get_doc("Payment Entry", confirmation.payment_entry).cancel()
+		# The hourly check takes the order up again: no longer Booked
+		frappe.db.set_value("Payment Confirmation", confirmation.name, "status", "Waiting")
+		sweep.sweep()
+		self.assertFalse(self.get_confirmation(sales_order.name).issue)
+
+
 class TestStuckPayments(SweepCase):
 	def test_every_state_has_its_count_names_and_list(self):
 		stuck = sweep.get_stuck_payments()
@@ -387,6 +504,7 @@ class TestStuckPayments(SweepCase):
 			("Paid Orders Not Invoiced", "get_uninvoiced_orders_card"),
 			("Totals Risen After Payment", "get_risen_totals_card"),
 			("Refunds After Booking", "get_refunds_card"),
+			("Payments to Review", "get_payments_to_review_card"),
 		):
 			with self.subTest(card=name):
 				card: NumberCard = frappe.get_doc("Number Card", name)

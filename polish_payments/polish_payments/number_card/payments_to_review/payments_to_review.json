@@ -3,14 +3,13 @@
  "creation": "2026-12-12 12:00:00.000000",
  "docstatus": 0,
  "doctype": "Number Card",
- "document_type": "Payment Confirmation",
- "filters_json": "[[\"Payment Confirmation\", \"status\", \"=\", \"Needs Review\"]]",
  "function": "Count",
  "idx": 0,
  "is_public": 1,
  "is_standard": 1,
  "label": "Payments to Review",
- "modified": "2026-12-12 12:00:00.000000",
+ "method": "polish_payments.tasks.sweep.get_payments_to_review_card",
+ "modified": "2026-12-16 19:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Payments to Review",
@@ -19,5 +18,5 @@
  "show_full_number": 0,
  "show_percentage_stats": 0,
  "stats_time_interval": "Daily",
- "type": "Document Type"
+ "type": "Custom"
 }

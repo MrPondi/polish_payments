@@ -22,7 +22,7 @@ class PaymentConfirmation(Document):
 		details: DF.Code | None
 		external_id: DF.Data | None
 		fee: DF.Currency
-		issue: DF.Literal["", "Total Rose", "Refunded", "Request Failed"]
+		issue: DF.Literal["", "Total Rose", "Refunded", "Refunded and Total Rose", "Request Failed"]
 		issue_checked_on: DF.Datetime | None
 		issue_message: DF.SmallText | None
 		last_checked: DF.Datetime | None
