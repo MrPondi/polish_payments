@@ -4,7 +4,8 @@ every hour (`check_payments`), and from a processor's settings: its Check Paymen
 check now in the background (`check_payments_now`), or asks about one Sales Order at once (`check_payment`).
 
 The orders checked are the unpaid Sales Orders of the shops, within Polish Payments Settings' `lookback_days`,
-whose gateway maps to the Mode of Payment of an enabled processor. Their WooCommerce orders are read through
+whose gateway maps to the Mode of Payment of an enabled processor, but those a WooCommerce Order Import made
+(`booking.is_imported`), which people finish by hand. Their WooCommerce orders are read through
 conduit, 100 a request, with only the fields and meta the checks need. Each order is then checked and booked
 under conduit's lock of the order, and what its processor said is kept in a Payment Confirmation:
 
@@ -36,6 +37,7 @@ from polish_payments.booking import (
 	get_amount_owed,
 	get_order_payments,
 	get_unpayable_reason,
+	is_imported,
 	order_lock,
 )
 from polish_payments.live import skip_unless_live, throw_unless_live
@@ -128,7 +130,7 @@ def rollback():
 def get_orders_to_check(processors: dict[str, Processor]):
 	"""
 	(Sales Order, WooCommerce order, processor) of each unpaid Sales Order within the lookback whose order's
-	gateway maps to an enabled processor's Mode of Payment. A Sales Order whose gateway conduit keeps, and maps
+	gateway maps to an enabled processor's Mode of Payment, and that no WooCommerce Order Import made. A Sales Order whose gateway conduit keeps, and maps
 	to none, isn't read from the shop; the others are, for the processors' meta and the gateway as it is now.
 	"""
 	method_map = get_payment_method_map()
@@ -162,7 +164,8 @@ def get_orders_to_check(processors: dict[str, Processor]):
 			processors
 		):
 			continue
-		if get_amount_owed(row) > 0 and not get_order_payments(row.name):
+		# A WooCommerce Order Import's Sales Order is a person's to finish
+		if get_amount_owed(row) > 0 and not get_order_payments(row.name) and not is_imported(row.name):
 			by_server[row.woocommerce_server].append(row)
 
 	meta_keys = sorted({key for processor in processors.values() for key in processor.meta_keys})

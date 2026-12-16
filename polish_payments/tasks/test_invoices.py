@@ -8,6 +8,7 @@ from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.tasks import check_payments, invoices
 from polish_payments.tasks.invoices import enqueue_invoice, get_uninvoiceable_reason, make_invoice
 from polish_payments.tasks.test_check_payments import CheckCase
+from polish_payments.tests.fixtures import make_import_log
 
 
 class TestInvoices(CheckCase):
@@ -110,6 +111,17 @@ class TestInvoices(CheckCase):
 		finally:
 			frappe.flags.woocommerce_order_import = False
 		self.assertNotIn(sales_order.name, self.queued_invoices())
+
+	def test_an_order_an_order_import_made_is_left_to_a_person(self):
+		# Booked before the import's log listed it: whenever it was imported, the app invoices nothing
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		make_import_log(sales_order)
+		self.assertIn(
+			"Order Import", get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name))
+		)
+		self.assertIsNone(make_invoice(sales_order.name))
 
 	def test_an_invoice_that_fails_is_logged_and_commented_for_a_person(self):
 		sales_order = self.add_order()

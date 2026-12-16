@@ -12,7 +12,7 @@ from polish_payments.polish_payments.doctype.payment_confirmation.payment_confir
 from polish_payments.tasks import check_payments, invoices, sweep
 from polish_payments.tasks.invoices import get_uninvoiceable_reason, make_invoice
 from polish_payments.tasks.test_check_payments import CheckCase
-from polish_payments.tests.fixtures import set_integrations_live
+from polish_payments.tests.fixtures import make_import_log, set_integrations_live
 
 
 class SweepCase(CheckCase):
@@ -94,6 +94,15 @@ class TestUninvoiced(SweepCase):
 		sweep.sweep()
 		self.assertFalse(any(self.has_invoice(so.name) for so in (by_hand, in_part, consumer)))
 
+	def test_not_an_order_an_order_import_made(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		make_import_log(sales_order)
+		self.assertEqual(sweep.get_uninvoiced_orders(), [])
+		sweep.sweep()
+		self.assertFalse(self.has_invoice(sales_order.name))
+
 
 class TestPaidByHand(SweepCase):
 	def add_order_needing_review(self, **values):
@@ -130,6 +139,15 @@ class TestPaidByHand(SweepCase):
 		payment = self.book_by_hand(sales_order.name, reference_no="316 000 123", amount=1200)
 		sweep.sweep()
 		self.assertEqual(self.get_confirmation(sales_order.name).payment_entry, payment)
+
+	def test_not_for_an_order_an_order_import_made(self):
+		sales_order = self.add_order_needing_review()
+		make_import_log(sales_order)
+		self.book_by_hand(sales_order.name)
+		self.client.reset_mock()
+		sweep.sweep()
+		self.client.get_transaction_by_session_id.assert_not_called()
+		self.assertEqual(self.get_confirmation(sales_order.name).status, "Needs Review")
 
 	def test_one_still_unpaid_stays_for_a_person(self):
 		sales_order = self.add_order_needing_review()

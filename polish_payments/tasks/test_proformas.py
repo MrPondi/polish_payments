@@ -24,6 +24,7 @@ from polish_payments.tests.fixtures import (
 	CONTACT_EMAIL,
 	SERVER,
 	make_fiscal_year,
+	make_import_log,
 	make_sales_order,
 	make_server,
 	set_integrations_live,
@@ -222,6 +223,12 @@ class TestMakeProforma(ProformaCase):
 		for sales_order in (paid, closed):
 			self.assertIsNone(proformas.make_proforma(sales_order.name))
 			self.assertFalse(self.get_proformas(sales_order.name))
+
+	def test_not_for_an_order_an_order_import_made(self):
+		sales_order = self.add_order()
+		make_import_log(sales_order)
+		self.assertIsNone(proformas.make_proforma(sales_order.name))
+		self.assertFalse(self.get_proformas(sales_order.name))
 
 
 class TestSendProforma(ProformaCase):

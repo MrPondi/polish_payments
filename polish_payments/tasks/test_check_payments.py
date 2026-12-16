@@ -8,6 +8,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
 from polish_payments import live
+from polish_payments.booking import is_imported
 from polish_payments.install import set_up
 from polish_payments.live import read_setting
 from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
@@ -20,6 +21,7 @@ from polish_payments.tests.fixtures import (
 	COMPANY,
 	SERVER,
 	make_fiscal_year,
+	make_import_log,
 	make_sales_order,
 	make_server,
 	set_integrations_live,
@@ -326,6 +328,17 @@ class TestPickingOrders(CheckCase):
 		self.assertEqual(read, ["7001"])
 		self.assert_booked(asked.name)
 
+	def test_an_order_an_order_import_made_is_left_to_a_person(self):
+		imported = self.add_order(woocommerce_id=7001)
+		make_import_log(imported)
+		asked = self.add_order(woocommerce_id=7002)
+		check_payments.check_payments()
+		self.client.get_transaction_by_session_id.assert_called_once_with(
+			"7002_abc", reference_name=asked.name
+		)
+		self.assertIsNone(self.get_confirmation(imported.name))
+		self.assertRaisesRegex(frappe.ValidationError, "Order Import", check_payment, imported.name)
+
 	def test_a_disabled_processor_is_not_asked(self):
 		self.add_order()
 		frappe.db.set_single_value("Przelewy24 Settings", "enabled", 0)
@@ -339,6 +352,29 @@ class TestPickingOrders(CheckCase):
 		check_payments.check_payments()
 		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 1)
 		self.assertFalse(self.get_confirmation(first.name))
+
+
+class TestImported(CheckCase):
+	"""
+	A Sales Order a WooCommerce Order Import made is known by the import's log, which stays after the import
+	"""
+
+	def test_its_own_sales_order_and_the_others_of_its_order_are_imported(self):
+		imported = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
+		# As an amendment of it is: another Sales Order of the same WooCommerce order
+		amendment = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
+		other = make_sales_order(woocommerce_id=7002, transaction_date=ORDER_DATE)
+		self.assertFalse(is_imported(imported.name))
+		make_import_log(imported, result="Paid")
+		self.assertTrue(is_imported(imported.name))
+		self.assertTrue(is_imported(amendment.name))
+		self.assertFalse(is_imported(other.name))
+
+	def test_an_order_the_import_skipped_or_failed_is_not(self):
+		sales_order = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
+		for result in ("Skipped", "Failed"):
+			make_import_log(sales_order, result=result)
+		self.assertFalse(is_imported(sales_order.name))
 
 
 class TestCheckOneOrder(CheckCase):

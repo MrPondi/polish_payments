@@ -18,6 +18,9 @@ The daily sweep of what got stuck after a payment, and the lists of what waits f
   the app or by hand) are asked again; one the processor says was given back is flagged Refunded, and the app
   doesn't invoice its order until a person marks the flag dealt with. Only flagged.
 
+None of it touches a Sales Order a WooCommerce Order Import made (`booking.is_imported`): people finish those by
+hand.
+
 A person marks a flag dealt with on the confirmation (Mark Issue Dealt With); a new flag lists it again. The
 lists are `get_stuck_payments`, and a Custom Number Card method each (CLAUDE.md, Desk).
 
@@ -38,6 +41,7 @@ from polish_payments.booking import (
 	get_amount_owed,
 	get_order_payments,
 	get_order_total,
+	is_imported,
 	order_lock,
 )
 from polish_payments.live import skip_unless_live
@@ -140,6 +144,7 @@ def get_uninvoiced_orders() -> list[str]:
 		if flt(get_amount_owed(row), 2) <= 0
 		and not invoices.waits_for_receipt(row)
 		and not invoices.get_refunded_confirmation(row.name)
+		and not is_imported(row.name)
 	]
 
 
@@ -187,6 +192,7 @@ def flag_risen_totals() -> None:
 			| (confirmation.issue == TOTAL_ROSE)
 		)
 	).run(as_dict=True)
+	rows = [row for row in rows if not is_imported(row.sales_order)]
 	run_each(rows, flag_risen_total, lambda row: f"the total of {row.sales_order}")
 
 
@@ -279,6 +285,7 @@ def get_paid_by_hand_rows(processors: dict | None = None) -> list:
 		row
 		for row in rows
 		if frappe.db.get_value("Sales Order", row.sales_order, "docstatus") == 1
+		and not is_imported(row.sales_order)
 		and get_payments_in_full(row.sales_order)
 	]
 
@@ -300,7 +307,12 @@ def get_booked_rows(processors: dict) -> list:
 		fields=["name", "sales_order", "processor", "status", "woocommerce_server", "woocommerce_id"],
 		order_by="paid_at asc",
 	)
-	return [row for row in rows if frappe.db.get_value("Sales Order", row.sales_order, "docstatus") == 1]
+	return [
+		row
+		for row in rows
+		if frappe.db.get_value("Sales Order", row.sales_order, "docstatus") == 1
+		and not is_imported(row.sales_order)
+	]
 
 
 def load_wc_orders(rows, processors: dict) -> dict:

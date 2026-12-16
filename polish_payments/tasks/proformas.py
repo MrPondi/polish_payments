@@ -69,7 +69,8 @@ def enqueue_proforma(doc, method=None) -> None:
 def make_proforma(sales_order: str) -> str | None:
 	"""
 	Background job: the proforma of a bank transfer order's Sales Order, made and submitted unless it has one,
-	then emailed if the rules allow. Its name, or None when none was made.
+	then emailed if the rules allow: not for one that takes no payment (`get_unpayable_reason`: paid, closed, or
+	made by a WooCommerce Order Import). Its name, or None when none was made.
 	"""
 	# The job may outlive its Sales Order, or have been queued by an attempt that was rolled back since
 	if not is_submitted("Sales Order", sales_order):
