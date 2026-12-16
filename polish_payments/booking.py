@@ -20,11 +20,18 @@ from pypika.functions import Replace, Upper
 from woocommerce_conduit.tasks.order_import import set_exchange_rates
 from woocommerce_conduit.tasks.order_status import get_order_invoices, get_order_payment_entries
 from woocommerce_conduit.tasks.sync_sales_orders import SynchroniseSalesOrder
+from woocommerce_conduit.woocommerce.doctype.woocommerce_order_import_log.woocommerce_order_import_log import (
+	RESULT_NEEDS_REVIEW,
+	RESULT_PAID,
+)
 
 from polish_payments.payment_methods import get_mode_of_payment_account
 
 # What a reference is compared without: the whitespace people type and paste
 WHITESPACE = (" ", "\t", "\n", "\r", "\u00a0")
+# The results of conduit's WooCommerce Order Import Log whose order the import made a Sales Order of: one it
+# booked, and one it left for a person to finish by hand
+IMPORTED_RESULTS = (RESULT_PAID, RESULT_NEEDS_REVIEW)
 
 
 def normalise_reference(reference) -> str:
@@ -91,9 +98,9 @@ def get_order_payments(sales_order: str) -> list[str]:
 
 def get_unpayable_reason(sales_order) -> str | None:
 	"""
-	Why the app books nothing on a Sales Order, if it doesn't: one not submitted, Closed or Completed, or one
-	paid already, by a Payment Entry of anyone's or a Journal Entry's advance. A Sales Order on hold can be
-	paid.
+	Why the app books nothing on a Sales Order, if it doesn't: one not submitted, Closed or Completed, one
+	paid already, by a Payment Entry of anyone's or a Journal Entry's advance, or one a WooCommerce Order
+	Import made (`is_imported`). A Sales Order on hold can be paid.
 	"""
 	if sales_order.docstatus != 1:
 		return _("it is cancelled") if sales_order.docstatus == 2 else _("it isn't submitted")
@@ -103,7 +110,74 @@ def get_unpayable_reason(sales_order) -> str | None:
 		return _("it is paid already: {0}").format(", ".join(payments))
 	if flt(sales_order.advance_paid) > 0:
 		return _("it is paid already")
+	if is_imported(sales_order.name):
+		return _("a WooCommerce Order Import made it, so it is finished by hand")
 	return None
+
+
+class ImportedOrders:
+	"""
+	The Sales Orders a WooCommerce Order Import made (`is_imported`), read once, for a run or a list that asks
+	about many: the Sales Orders the import's log names, and the WooCommerce orders (shop, id) it made them of
+	"""
+
+	def __init__(self):
+		log = frappe.qb.DocType("WooCommerce Order Import Log")
+		order_import = frappe.qb.DocType("WooCommerce Order Import")
+		rows = (
+			frappe.qb.from_(log)
+			.join(order_import)
+			.on(order_import.name == log.order_import)
+			.select(log.sales_order, order_import.woocommerce_server, log.woocommerce_id)
+			.where(log.result.isin(IMPORTED_RESULTS))
+		).run(as_dict=True)
+		self.sales_orders = {row.sales_order for row in rows if row.sales_order}
+		self.orders = {
+			(row.woocommerce_server, cstr(row.woocommerce_id))
+			for row in rows
+			if row.woocommerce_server and row.woocommerce_id
+		}
+
+	def has(self, sales_order: str, woocommerce_server: str | None, woocommerce_id) -> bool:
+		"""
+		Whether the import made the Sales Order, or another of its WooCommerce order
+		"""
+		if sales_order in self.sales_orders:
+			return True
+		return bool(woocommerce_server and woocommerce_id) and (
+			(woocommerce_server, cstr(woocommerce_id)) in self.orders
+		)
+
+
+def is_imported(sales_order: str) -> bool:
+	"""
+	Whether a WooCommerce Order Import made the Sales Order, or another of its WooCommerce order (the one an
+	amendment amends): conduit's WooCommerce Order Import Log lists it, Paid or Needs Review. The app leaves
+	such an order alone, whatever happens to it later: the old program invoiced it, and a person finishes by
+	hand what the import couldn't. Read from the log, which stays, not from the flag
+	`frappe.flags.woocommerce_order_import`, which is set only while the import runs. For one order, as under its
+	lock; a list of many reads them all once (`ImportedOrders`).
+	"""
+	order = frappe.db.get_value(
+		"Sales Order", sales_order, ["woocommerce_server", "woocommerce_id"], as_dict=True
+	)
+	log = frappe.qb.DocType("WooCommerce Order Import Log")
+	order_import = frappe.qb.DocType("WooCommerce Order Import")
+	listed = log.sales_order == sales_order
+	if order and order.woocommerce_server and order.woocommerce_id:
+		listed |= (order_import.woocommerce_server == order.woocommerce_server) & (
+			log.woocommerce_id == cstr(order.woocommerce_id)
+		)
+	return bool(
+		(
+			frappe.qb.from_(log)
+			.join(order_import)
+			.on(order_import.name == log.order_import)
+			.select(log.name)
+			.where(log.result.isin(IMPORTED_RESULTS) & listed)
+			.limit(1)
+		).run()
+	)
 
 
 def get_order_total(sales_order) -> float:

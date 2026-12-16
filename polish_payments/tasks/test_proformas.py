@@ -6,7 +6,7 @@ from erpnext.controllers.accounts_controller import update_child_qty_rate
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import ProformaInvoice
 from frappe import _dict
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_days, today
+from frappe.utils import add_days, add_to_date, now_datetime, today
 
 from polish_payments.install import set_up
 from polish_payments.payment_methods import (
@@ -24,6 +24,7 @@ from polish_payments.tests.fixtures import (
 	CONTACT_EMAIL,
 	SERVER,
 	make_fiscal_year,
+	make_import_log,
 	make_sales_order,
 	make_server,
 	set_integrations_live,
@@ -223,6 +224,12 @@ class TestMakeProforma(ProformaCase):
 			self.assertIsNone(proformas.make_proforma(sales_order.name))
 			self.assertFalse(self.get_proformas(sales_order.name))
 
+	def test_not_for_an_order_an_order_import_made(self):
+		sales_order = self.add_order()
+		make_import_log(sales_order)
+		self.assertIsNone(proformas.make_proforma(sales_order.name))
+		self.assertFalse(self.get_proformas(sales_order.name))
+
 
 class TestSendProforma(ProformaCase):
 	def setUp(self):
@@ -295,14 +302,98 @@ class TestUnpaidBankTransfers(ProformaCase):
 		return sales_order, name
 
 	def test_counts_proformas_unpaid_a_week_on(self):
-		_unpaid, overdue = self.make_proforma(7111, days_ago=8)
+		unpaid, overdue = self.make_proforma(7111, days_ago=8)
 		self.make_proforma(7112, days_ago=2)
 		paid, _name = self.make_proforma(7113, days_ago=8)
 		frappe.db.set_value("Sales Order", paid.name, "advance_paid", paid.grand_total)
 		self.assertEqual(proformas.get_unpaid_proformas(), [overdue])
 		card = proformas.get_unpaid_bank_transfers_card()
 		self.assertEqual(card["value"], 1)
-		self.assertEqual(card["route_options"], {"name": ["in", [overdue]]})
+		self.assertEqual(card["route"], ["List", "Sales Order"])
+		self.assertEqual(card["route_options"], {"name": ["in", [unpaid.name]]})
+
+	def test_who_cannot_read_sales_orders_sees_the_unpaid_proformas(self):
+		self.make_proforma(7111, days_ago=8)
+		_unpaid, overdue = self.make_proforma(7114, days_ago=8)
+		has_permission = frappe.has_permission
+
+		def no_sales_orders(doctype, *args, **kwargs):
+			return False if doctype == "Sales Order" else has_permission(doctype, *args, **kwargs)
+
+		with patch("frappe.has_permission", side_effect=no_sales_orders):
+			card = proformas.get_unpaid_bank_transfers_card()
+		self.assertEqual(card["value"], 2)
+		self.assertEqual(card["route"], ["List", "Proforma Invoice"])
+		self.assertIn(overdue, card["route_options"]["name"][1])
+
+
+class TestMissingProformas(ProformaCase):
+	"""
+	The daily sweep's retry of the proformas whose job failed or never ran
+	"""
+
+	def setUp(self):
+		super().setUp()
+		if not has_stored_gateways():
+			self.skipTest("this conduit keeps no gateway id on the Sales Order")
+
+	def add_stored_order(self, woocommerce_id, gateway="bacs", transaction_date=ORDER_DATE):
+		sales_order = make_sales_order(woocommerce_id=woocommerce_id, transaction_date=transaction_date)
+		sales_order.db_set(GATEWAY_ID_FIELD, gateway)
+		return sales_order
+
+	def test_only_unpaid_open_bank_transfers_without_a_proforma_are_queued_again(self):
+		missing = self.add_stored_order(7201)
+		self.add_stored_order(7202, gateway="przelewy24")
+		held = self.add_stored_order(7203)
+		held.update_status("On Hold")
+		with_proforma = self.add_stored_order(7204)
+		proformas.make_proforma(with_proforma.name)
+		paid = self.add_stored_order(7205)
+		frappe.db.set_value("Sales Order", paid.name, "advance_paid", paid.grand_total)
+		make_import_log(self.add_stored_order(7206))
+		# Made more than RETRY_PROFORMAS_FOR_DAYS ago, though dated within lookback_days: not mailed now
+		old = self.add_stored_order(7207)
+		frappe.db.set_value(
+			"Sales Order",
+			old.name,
+			"creation",
+			add_to_date(now_datetime(), days=-proformas.RETRY_PROFORMAS_FOR_DAYS - 1),
+			update_modified=False,
+		)
+		# A proforma a person cancelled is theirs: none is made again
+		cancelled = self.add_stored_order(7208)
+		frappe.get_doc("Proforma Invoice", proformas.make_proforma(cancelled.name)).cancel()
+		self.assertEqual(proformas.get_orders_without_proforma(), [missing.name])
+
+		self.enqueue.reset_mock()
+		proformas.enqueue_missing_proformas()
+		self.enqueue.assert_called_once()
+		args, kwargs = self.enqueue.call_args
+		self.assertEqual(args, ("polish_payments.tasks.proformas.make_proforma",))
+		self.assertEqual(kwargs["sales_order"], missing.name)
+		self.assertEqual(kwargs["job_id"], f"polish_payments_proforma::{missing.name}")
+		self.assertTrue(kwargs["deduplicate"])
+		self.assertEqual(kwargs["queue"], "long")
+
+		# The job it queues makes it, once
+		self.assertTrue(proformas.make_proforma(missing.name))
+		self.assertEqual(proformas.get_orders_without_proforma(), [])
+
+	def test_none_while_proformas_are_off(self):
+		self.add_stored_order(7201)
+		frappe.db.set_single_value(SETTINGS, "make_proformas", 0)
+		self.assertEqual(proformas.get_orders_without_proforma(), [])
+
+	def test_one_still_without_a_day_on_is_on_the_card(self):
+		sales_order = self.add_stored_order(7201)
+		self.assertEqual(proformas.get_unpaid_bank_transfers_card()["value"], 0)
+		frappe.db.set_value(
+			"Sales Order", sales_order.name, "creation", add_days(today(), -2), update_modified=False
+		)
+		card = proformas.get_unpaid_bank_transfers_card()
+		self.assertEqual(card["value"], 1)
+		self.assertEqual(card["route_options"], {"name": ["in", [sales_order.name]]})
 
 
 class TestPrintFormat(ProformaCase):

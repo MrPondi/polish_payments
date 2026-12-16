@@ -6,7 +6,15 @@ import frappe
 import httpx
 from frappe.tests import IntegrationTestCase
 
-from polish_payments.przelewy24.client import PRODUCTION_URL, SANDBOX_URL, Przelewy24Client, Przelewy24Error
+from polish_payments.processors import ProcessorUnavailable, UnexpectedAnswer
+from polish_payments.przelewy24.client import (
+	PRODUCTION_URL,
+	SANDBOX_URL,
+	Przelewy24AnswerError,
+	Przelewy24Client,
+	Przelewy24Error,
+	Przelewy24Unavailable,
+)
 
 
 def answer(status_code=200, body=None, text=None, headers=None):
@@ -102,18 +110,38 @@ class TestClient(IntegrationTestCase):
 		for response in (answer(body={"responseCode": 0}), answer(body=[1]), answer(text="<html>")):
 			with self.subTest(text=response.text):
 				client = self.client(response)
-				self.assertRaises(Przelewy24Error, client.get_transaction_by_session_id, "8763_x")
+				# The order's to review, not asked again
+				self.assertRaises(UnexpectedAnswer, client.get_transaction_by_session_id, "8763_x")
+				self.assertEqual(len(self.przelewy24.requests), 1)
 
 	def test_refused_credentials_are_an_error_with_przelewy24s_reason(self):
-		client = self.client(answer(401, {"error": "Incorrect authentication", "code": 401}))
-		with self.assertRaisesRegex(Przelewy24Error, "Incorrect authentication"):
+		for status in (401, 403):
+			with self.subTest(status=status):
+				client = self.client(answer(status, {"error": "Incorrect authentication", "code": status}))
+				# They stop a run: no order can be asked about
+				with self.assertRaisesRegex(ProcessorUnavailable, "Incorrect authentication"):
+					client.get_transaction_by_session_id("8763_x")
+				self.assertEqual(len(self.przelewy24.requests), 1)
+
+	def test_a_request_that_timed_out_is_left_for_the_next_run(self):
+		client = self.client(answer(408, {"error": "Request Timeout"}))
+		with self.assertRaisesRegex(Przelewy24Error, "408") as raised:
 			client.get_transaction_by_session_id("8763_x")
+		# Not sent again, as a timeout isn't, and not the order's
 		self.assertEqual(len(self.przelewy24.requests), 1)
+		self.assertNotIsInstance(raised.exception, ProcessorUnavailable | UnexpectedAnswer)
 
 	def test_an_error_that_isnt_json_is_said_as_it_came(self):
 		client = self.client(answer(400, text="Bad request, really"))
-		with self.assertRaisesRegex(Przelewy24Error, "400: Bad request, really"):
+		with self.assertRaisesRegex(Przelewy24AnswerError, "400: Bad request, really"):
 			client.get_transaction_by_session_id("8763_x")
+
+	def test_any_other_refusal_is_the_orders_and_not_sent_again(self):
+		for status in (400, 405, 409, 422):
+			with self.subTest(status=status):
+				client = self.client(answer(status, {"error": "No"}))
+				self.assertRaises(Przelewy24AnswerError, client.get_transaction_by_session_id, "8763_x")
+				self.assertEqual(len(self.przelewy24.requests), 1)
 
 	def test_a_busy_or_failing_przelewy24_is_asked_again(self):
 		client = self.client(answer(503, {}), answer(429, {}), answer(body={"data": {"status": 0}}))
@@ -122,15 +150,20 @@ class TestClient(IntegrationTestCase):
 		self.assertEqual(self.sleep.call_count, 2)
 
 	def test_a_przelewy24_that_keeps_failing_is_an_error_with_its_last_answer(self):
-		client = self.client(answer(502, {"error": "Bad gateway"}))
-		with self.assertRaisesRegex(Przelewy24Error, "502: Bad gateway"):
-			client.get_transaction_by_session_id("8763_x")
-		self.assertEqual(len(self.przelewy24.requests), 4)
+		for status in (429, 502):
+			with self.subTest(status=status):
+				client = self.client(answer(status, {"error": "Bad gateway"}))
+				with self.assertRaisesRegex(Przelewy24Error, f"{status}: Bad gateway") as raised:
+					client.get_transaction_by_session_id("8763_x")
+				self.assertEqual(len(self.przelewy24.requests), 4)
+				# Left for the next run, without stopping this one
+				self.assertNotIsInstance(raised.exception, ProcessorUnavailable | UnexpectedAnswer)
 
 	def test_a_connection_that_keeps_dropping_is_an_error(self):
 		client = self.client(httpx.ConnectError("down"))
-		with self.assertRaisesRegex(Przelewy24Error, "couldn't be reached: down"):
+		with self.assertRaisesRegex(Przelewy24Error, "couldn't be reached: down") as raised:
 			client.get_transaction_by_session_id("8763_x")
+		self.assertNotIsInstance(raised.exception, ProcessorUnavailable | UnexpectedAnswer)
 		self.assertEqual(len(self.przelewy24.requests), 4)
 
 	def test_a_connection_dropped_once_is_made_again(self):
@@ -246,7 +279,7 @@ class TestTheGuard(IntegrationTestCase):
 	def test_a_test_that_forgot_to_mock_przelewy24_does_not_reach_it(self):
 		client = Przelewy24Client("12345", "key")
 		with patch.object(httpx.HTTPTransport, "handle_request") as network:
-			self.assertRaisesRegex(Przelewy24Error, "Tests must not call", client.test_access)
+			self.assertRaisesRegex(Przelewy24Unavailable, "Tests must not call", client.test_access)
 			# Production's, whatever the switch of the live tests says outside a test
 			with patch.object(frappe, "in_test", False):
 				self.assertEqual(client.base_url, PRODUCTION_URL)
@@ -268,7 +301,7 @@ class TestTheGuard(IntegrationTestCase):
 			patch.dict(frappe.flags, {"live_test": True}),
 			patch.object(Przelewy24Client, "base_url", PRODUCTION_URL),
 		):
-			self.assertRaisesRegex(Przelewy24Error, "production", client.test_access)
+			self.assertRaisesRegex(Przelewy24Unavailable, "production", client.test_access)
 		self.assertEqual(przelewy24.requests, [])
 
 	def test_a_site_whose_integrations_are_off_calls_nothing(self):
@@ -279,7 +312,7 @@ class TestTheGuard(IntegrationTestCase):
 			patch("polish_payments.live.read_setting", return_value=None),
 			patch.object(httpx.HTTPTransport, "handle_request") as network,
 		):
-			self.assertRaisesRegex(Przelewy24Error, "integrations_live", client.test_access)
+			self.assertRaisesRegex(Przelewy24Unavailable, "integrations_live", client.test_access)
 		network.assert_not_called()
 
 	def test_nor_outside_tests(self):
@@ -289,12 +322,12 @@ class TestTheGuard(IntegrationTestCase):
 			patch("polish_payments.live.read_setting", return_value=None),
 			patch.object(httpx.HTTPTransport, "handle_request") as network,
 		):
-			self.assertRaisesRegex(Przelewy24Error, "integrations_live", client.test_access)
+			self.assertRaisesRegex(Przelewy24Unavailable, "integrations_live", client.test_access)
 		network.assert_not_called()
 
 	def test_not_even_by_a_redirect(self):
 		przelewy24 = FakePrzelewy24(answer(302, headers={"Location": PRODUCTION_URL + "testAccess"}))
 		client = Przelewy24Client("12345", "key", transport=przelewy24.transport)
 		with patch.dict(frappe.flags, {"live_test": True}):
-			self.assertRaisesRegex(Przelewy24Error, "production", client.test_access)
+			self.assertRaisesRegex(Przelewy24Unavailable, "production", client.test_access)
 		self.assertEqual(przelewy24.urls, [SANDBOX_URL + "testAccess"])

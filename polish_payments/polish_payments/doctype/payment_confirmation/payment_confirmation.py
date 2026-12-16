@@ -22,7 +22,7 @@ class PaymentConfirmation(Document):
 		details: DF.Code | None
 		external_id: DF.Data | None
 		fee: DF.Currency
-		issue: DF.Literal["", "Total Rose", "Refunded"]
+		issue: DF.Literal["", "Total Rose", "Refunded", "Request Failed"]
 		issue_checked_on: DF.Datetime | None
 		issue_message: DF.SmallText | None
 		last_checked: DF.Datetime | None
@@ -66,8 +66,9 @@ class PaymentConfirmation(Document):
 @frappe.whitelist(methods=["POST"])
 def mark_issue_checked(name: str) -> None:
 	"""
-	A person settled the issue the daily sweep found on a confirmation (a total that rose, a refund): it leaves
-	the lists of what waits for a person. Only a new issue puts it back.
+	A person settled the issue found on a confirmation (a total that rose, a refund, a request the processor
+	refused): it leaves the lists of what waits for a person, and an order whose request failed is asked about
+	again by the hourly check. Only a new issue puts it back.
 	"""
 	doc = frappe.get_doc("Payment Confirmation", name)
 	doc.check_permission("read")

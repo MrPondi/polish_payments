@@ -9,10 +9,10 @@ from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
 	mark_issue_checked,
 )
-from polish_payments.tasks import check_payments, invoices, sweep
+from polish_payments.tasks import check_payments, invoices, proformas, sweep
 from polish_payments.tasks.invoices import get_uninvoiceable_reason, make_invoice
 from polish_payments.tasks.test_check_payments import CheckCase
-from polish_payments.tests.fixtures import set_integrations_live
+from polish_payments.tests.fixtures import make_import_log, set_integrations_live
 
 
 class SweepCase(CheckCase):
@@ -94,6 +94,22 @@ class TestUninvoiced(SweepCase):
 		sweep.sweep()
 		self.assertFalse(any(self.has_invoice(so.name) for so in (by_hand, in_part, consumer)))
 
+	def test_not_an_order_an_order_import_made(self):
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		make_import_log(sales_order)
+		self.assertEqual(sweep.get_uninvoiced_orders(), [])
+		sweep.sweep()
+		self.assertFalse(self.has_invoice(sales_order.name))
+
+
+class TestMissingProforma(SweepCase):
+	def test_the_sweep_queues_the_missing_proformas_again(self):
+		with patch.object(proformas, "enqueue_missing_proformas") as enqueue_missing_proformas:
+			sweep.sweep()
+		enqueue_missing_proformas.assert_called_once_with()
+
 
 class TestPaidByHand(SweepCase):
 	def add_order_needing_review(self, **values):
@@ -130,6 +146,15 @@ class TestPaidByHand(SweepCase):
 		payment = self.book_by_hand(sales_order.name, reference_no="316 000 123", amount=1200)
 		sweep.sweep()
 		self.assertEqual(self.get_confirmation(sales_order.name).payment_entry, payment)
+
+	def test_not_for_an_order_an_order_import_made(self):
+		sales_order = self.add_order_needing_review()
+		make_import_log(sales_order)
+		self.book_by_hand(sales_order.name)
+		self.client.reset_mock()
+		sweep.sweep()
+		self.client.get_transaction_by_session_id.assert_not_called()
+		self.assertEqual(self.get_confirmation(sales_order.name).status, "Needs Review")
 
 	def test_one_still_unpaid_stays_for_a_person(self):
 		sales_order = self.add_order_needing_review()
@@ -177,6 +202,25 @@ class TestPaidByHand(SweepCase):
 		self.wc_orders[sales_order.woocommerce_id] = wc_order
 		sweep.sweep()
 		self.assertEqual(self.get_confirmation(sales_order.name).status, "Paid by Hand")
+
+	def test_one_przelewy24_refuses_to_answer_about_is_settled_all_the_same(self):
+		from polish_payments.przelewy24.client import Przelewy24AnswerError
+
+		sales_order = self.add_order_needing_review()
+		# Parked by the hourly check
+		frappe.db.set_value(
+			"Payment Confirmation",
+			self.get_confirmation(sales_order.name).name,
+			{"issue": check_payments.REQUEST_FAILED, "issue_message": "400: bad session"},
+		)
+		self.book_by_hand(sales_order.name)
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError("400: bad session")
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.status, "Paid by Hand")
+		self.assertIn("400: bad session", confirmation.message)
+		# Nothing is left to ask about it
+		self.assertFalse(confirmation.issue)
 
 	def test_a_processor_that_can_not_be_asked_leaves_it(self):
 		from polish_payments.przelewy24.client import Przelewy24Error
@@ -294,6 +338,19 @@ class TestRefund(SweepCase):
 		self.client.reset_mock()
 		sweep.sweep()
 		self.client.get_transaction_by_session_id.assert_not_called()
+
+	def test_a_refund_check_przelewy24_answers_oddly_is_logged_and_asked_again(self):
+		from polish_payments.przelewy24.client import Przelewy24AnswerError
+
+		sales_order = self.add_order()
+		check_payments.check_payments()
+		frappe.log_error.reset_mock()
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError("400: bad session")
+		sweep.sweep()
+		frappe.log_error.assert_called_once()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.status, "Booked")
+		self.assertFalse(confirmation.issue)
 
 	def test_a_refund_of_a_payment_booked_by_hand_is_flagged_too(self):
 		sales_order = self.add_order(transaction={"amount": 123400})

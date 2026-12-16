@@ -14,9 +14,14 @@ The daily sweep of what got stuck after a payment, and the lists of what waits f
 - **The total rose after the payment was booked** (conduit's Update Items, when the shop's order changed): the
   confirmation is flagged Total Rose, and the Sales Order commented. Only flagged; the flag goes once the
   order owes nothing again, or is closed.
+- **A bank transfer order without its proforma**, whose job failed or never ran: queued again
+  (`proformas.enqueue_missing_proformas`). One still without counts on the Unpaid Bank Transfers card.
 - **A refund in the processor after the payment was booked:** the payments booked within `lookback_days` (by
   the app or by hand) are asked again; one the processor says was given back is flagged Refunded, and the app
   doesn't invoice its order until a person marks the flag dealt with. Only flagged.
+
+None of it touches a Sales Order a WooCommerce Order Import made (`booking.is_imported`): people finish those by
+hand.
 
 A person marks a flag dealt with on the confirmation (Mark Issue Dealt With); a new flag lists it again. The
 lists are `get_stuck_payments`, and a Custom Number Card method each (CLAUDE.md, Desk).
@@ -34,6 +39,7 @@ from frappe.utils import add_days, cint, cstr, flt, fmt_money, now_datetime, tod
 from woocommerce_conduit.tasks.order_status import get_order_invoices
 
 from polish_payments.booking import (
+	ImportedOrders,
 	find_booked_payment,
 	get_amount_owed,
 	get_order_payments,
@@ -42,12 +48,14 @@ from polish_payments.booking import (
 )
 from polish_payments.live import skip_unless_live
 from polish_payments.payment_methods import SETTINGS
-from polish_payments.processors import ProcessorError, get_enabled_processors
-from polish_payments.tasks import check_payments, invoices
+from polish_payments.processors import ProcessorError, UnexpectedAnswer, get_enabled_processors
+from polish_payments.tasks import check_payments, invoices, proformas
 from polish_payments.tasks.check_payments import (
 	BOOKED,
 	DEFAULT_LOOKBACK_DAYS,
 	PAID_BY_HAND,
+	Outages,
+	get_request_failed_result,
 	record_confirmation,
 )
 
@@ -68,7 +76,8 @@ STATES = (UNINVOICED, "needs_review", UNSETTLED, "total_rose", "refunded")
 def sweep() -> None:
 	"""
 	Scheduler (daily_long): flag the totals that rose, ask the processors about the confirmations a person may
-	have to look at, and invoice again the orders paid and not invoiced. Each item is committed once done; one
+	have to look at, invoice again the orders paid and not invoiced, and queue again the proformas of the bank
+	transfer orders that have none. Each item is committed once done; one
 	that fails is rolled back and logged, without stopping the others.
 	"""
 	flag_risen_totals()
@@ -77,6 +86,7 @@ def sweep() -> None:
 	if not skip_unless_live("Polish Payments' daily sweep of the processors' payments"):
 		recheck_confirmations()
 	retry_invoices()
+	proformas.enqueue_missing_proformas()
 
 
 def commit():
@@ -123,6 +133,8 @@ def get_uninvoiced_orders() -> list[str]:
 			sales_order.grand_total,
 			sales_order.rounded_total,
 			sales_order.advance_paid,
+			sales_order.woocommerce_server,
+			sales_order.woocommerce_id,
 		)
 		.distinct()
 		.where(
@@ -134,10 +146,12 @@ def get_uninvoiced_orders() -> list[str]:
 		)
 		.orderby(sales_order.name)
 	).run(as_dict=True)
+	imported = ImportedOrders()
 	return [
 		row.name
 		for row in rows
 		if flt(get_amount_owed(row), 2) <= 0
+		and not imported.has(row.name, row.woocommerce_server, row.woocommerce_id)
 		and not invoices.waits_for_receipt(row)
 		and not invoices.get_refunded_confirmation(row.name)
 	]
@@ -176,6 +190,8 @@ def flag_risen_totals() -> None:
 			confirmation.currency,
 			payment_entry.docstatus.as_("payment_docstatus"),
 			sales_order.name.as_("sales_order"),
+			sales_order.woocommerce_server,
+			sales_order.woocommerce_id,
 			sales_order.docstatus,
 			sales_order.status.as_("order_status"),
 			sales_order.grand_total,
@@ -187,6 +203,10 @@ def flag_risen_totals() -> None:
 			| (confirmation.issue == TOTAL_ROSE)
 		)
 	).run(as_dict=True)
+	imported = ImportedOrders()
+	rows = [
+		row for row in rows if not imported.has(row.sales_order, row.woocommerce_server, row.woocommerce_id)
+	]
 	run_each(rows, flag_risen_total, lambda row: f"the total of {row.sales_order}")
 
 
@@ -224,19 +244,20 @@ def recheck_confirmations() -> None:
 	"""
 	Ask each enabled processor again about its confirmations that a person may have to look at: those Needs
 	Review whose Sales Order a person has paid in full since, and the payments booked within `lookback_days`, for
-	a refund. Each is committed under its order's lock. A processor that can't be asked isn't asked again in
-	this run; what wasn't asked is asked the next day.
+	a refund. Each is committed under its order's lock. One the processor couldn't be asked about is left, and
+	asked the next day; a processor that can't be asked at all, or is down, isn't asked again in this run
+	(`check_payments.Outages`).
 	"""
 	processors = {processor.name: processor for processor in get_enabled_processors().values()}
 	if not processors:
 		return
 	rows = [*get_paid_by_hand_rows(processors), *get_booked_rows(processors)]
 	orders = load_wc_orders(rows, processors)
-	unreachable = set()
+	outages = Outages("Polish Payments' daily sweep")
 	for row in rows:
 		processor = processors[row.processor]
 		wc_order = orders.get((row.woocommerce_server, cstr(row.woocommerce_id)))
-		if processor.name in unreachable:
+		if outages.skips(processor):
 			continue
 		if not wc_order:
 			# Left as it is, and asked again tomorrow: a Needs Review one is listed meanwhile (UNSETTLED)
@@ -247,18 +268,20 @@ def recheck_confirmations() -> None:
 		try:
 			with order_lock(row.sales_order):
 				if row.status == NEEDS_REVIEW:
-					settle_paid_by_hand(row, wc_order, processor)
+					result = settle_paid_by_hand(row, wc_order, processor)
 				else:
-					check_refund(row, wc_order, processor)
+					result = check_refund(row, wc_order, processor)
 				# Before the lock is let go, as the hourly check does
 				commit()
-		except ProcessorError:
+		except ProcessorError as error:
 			rollback()
-			unreachable.add(processor.name)
-			frappe.log_error(f"{processor.name} couldn't be asked by the daily sweep")
+			outages.failed(processor, error, row.sales_order)
 		except Exception:
 			rollback()
 			frappe.log_error(f"Polish Payments' daily sweep: {row.name} of {row.sales_order} failed")
+		else:
+			if result and result.answered:
+				outages.answered(processor)
 
 
 def get_paid_by_hand_rows(processors: dict | None = None) -> list:
@@ -275,10 +298,12 @@ def get_paid_by_hand_rows(processors: dict | None = None) -> list:
 		fields=["name", "sales_order", "processor", "status", "woocommerce_server", "woocommerce_id"],
 		order_by="creation asc",
 	)
+	imported = ImportedOrders()
 	return [
 		row
 		for row in rows
-		if frappe.db.get_value("Sales Order", row.sales_order, "docstatus") == 1
+		if not imported.has(row.sales_order, row.woocommerce_server, row.woocommerce_id)
+		and frappe.db.get_value("Sales Order", row.sales_order, "docstatus") == 1
 		and get_payments_in_full(row.sales_order)
 	]
 
@@ -300,7 +325,13 @@ def get_booked_rows(processors: dict) -> list:
 		fields=["name", "sales_order", "processor", "status", "woocommerce_server", "woocommerce_id"],
 		order_by="paid_at asc",
 	)
-	return [row for row in rows if frappe.db.get_value("Sales Order", row.sales_order, "docstatus") == 1]
+	imported = ImportedOrders()
+	return [
+		row
+		for row in rows
+		if not imported.has(row.sales_order, row.woocommerce_server, row.woocommerce_id)
+		and frappe.db.get_value("Sales Order", row.sales_order, "docstatus") == 1
+	]
 
 
 def load_wc_orders(rows, processors: dict) -> dict:
@@ -365,7 +396,7 @@ def get_payments_in_full(sales_order: str) -> list[str]:
 	return payments if flt(allocated, 2) >= flt(total, 2) > 0 else []
 
 
-def settle_paid_by_hand(row, wc_order, processor) -> None:
+def settle_paid_by_hand(row, wc_order, processor):
 	"""
 	A Needs Review confirmation whose Sales Order a person paid in full since: Paid by Hand, with what the
 	processor says now, on the Payment Entry that books its transaction (the registry's) or else the order's
@@ -375,7 +406,12 @@ def settle_paid_by_hand(row, wc_order, processor) -> None:
 	if not payments:
 		return
 	sales_order = frappe.get_doc("Sales Order", row.sales_order)
-	result = processor.check(sales_order, wc_order)
+	try:
+		result = processor.check(sales_order, wc_order)
+	except UnexpectedAnswer as error:
+		# Paid by hand, it is settled even when the processor won't answer about it: there is nothing left to ask
+		result = get_request_failed_result(error)
+		result.request_failed = False
 	booked = find_booked_payment(result.external_id) if result.external_id else None
 	payment_entry = booked if booked in payments else payments[0]
 	result.message = _("Paid by hand on {0}, so Polish Payments books nothing. {1} says now: {2}").format(
@@ -386,17 +422,20 @@ def settle_paid_by_hand(row, wc_order, processor) -> None:
 	)
 	if result.refunded:
 		flag_refund(confirmation.name, processor, result)
+	return result
 
 
-def check_refund(row, wc_order, processor) -> None:
+def check_refund(row, wc_order, processor):
 	"""
-	Whether the processor says a payment booked was given back: flagged if so, and only flagged
+	Whether the processor says a payment booked was given back: flagged if so, and only flagged. A processor
+	that can't or won't answer raises, so the run logs it and asks again the next day
 	"""
 	result = processor.check(frappe.get_doc("Sales Order", row.sales_order), wc_order)
 	if result.refunded:
 		flag_refund(row.name, processor, result)
 	else:
 		frappe.db.set_value(CONFIRMATION, row.name, "last_checked", now_datetime(), update_modified=False)
+	return result
 
 
 def flag_refund(confirmation: str, processor, result) -> None:

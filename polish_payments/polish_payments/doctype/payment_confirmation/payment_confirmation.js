@@ -3,7 +3,7 @@
 
 frappe.ui.form.on("Payment Confirmation", {
 	refresh(frm) {
-		// An issue the daily sweep found after the payment was booked, which only a person settles
+		// An issue the checks found (a total that rose, a refund, a request the processor refused), which only a person settles
 		if (
 			frm.doc.issue &&
 			!frm.doc.issue_checked_on &&

@@ -3,9 +3,10 @@ The shop's Sales Invoices: made once a booking of the app's leaves a Sales Order
 invoice that takes the order's advances.
 
 A Sales Order's `on_change` queues the job, as ERPNext writes `advance_paid` with `db_set` when a Payment Entry
-is submitted, and conduit writes the status so when the shop's order leaves `on-hold`: an On Hold Sales Order
-can't be invoiced, so a paid one gets its invoice once conduit releases it. The job, under the order's lock,
-checks everything again, and makes the invoice only for an order a Payment Confirmation booked.
+is submitted, and conduit writes the status so when the shop's order leaves `on-hold`. `on-hold` is a person's
+stop, not a wait for the payment: an On Hold Sales Order isn't invoiced, even paid, and gets its invoice once a
+person releases the shop's order and conduit lifts the hold. The job, under the order's lock, checks everything
+again, and makes the invoice only for an order a Payment Confirmation booked.
 
 Every invoice is made and submitted at once, in one transaction, and never left a draft: its number is final and
 gapless. While Polish Payments Settings' switch "Print Fiscal Receipts Before Consumer Invoices" is on, a
@@ -25,7 +26,7 @@ from woocommerce_conduit.tasks.order_customer import normalise_tax_id
 from woocommerce_conduit.tasks.order_status import get_order_invoices
 from woocommerce_conduit.tasks.sync import without_item_price_writes
 
-from polish_payments.booking import get_amount_owed, is_submitted, order_lock
+from polish_payments.booking import get_amount_owed, is_imported, is_submitted, order_lock
 from polish_payments.sales_invoice import is_consumer, print_receipts_before_invoices
 from polish_payments.transactions import savepoint
 
@@ -120,9 +121,10 @@ def check_invoiceable(sales_order) -> tuple[str | None, bool]:
 	"""
 	Why the app makes no invoice of a Sales Order, if it doesn't, and whether that is for a person to settle:
 	one not submitted, On Hold, Closed or Completed, one that still owes anything, one invoiced already (a draft
-	included), one no booking of the app's paid, one whose payment the processor says was refunded, one conduit
-	flagged and no person has marked dealt with, one whose Customer's NIP isn't the order's (for a person), or a
-	consumer's while the switch is on, which waits for its fiscal receipt
+	included), one a WooCommerce Order Import made (whenever: `booking.is_imported`), one no booking of the
+	app's paid, one whose payment the processor says was refunded, one conduit flagged and no person has marked
+	dealt with, one whose Customer's NIP isn't the order's (for a person), or a consumer's while the switch is
+	on, which waits for its fiscal receipt
 	"""
 	if sales_order.docstatus != 1:
 		return _("it isn't submitted"), False
@@ -132,6 +134,9 @@ def check_invoiceable(sales_order) -> tuple[str | None, bool]:
 		return _("it isn't paid in full"), False
 	if invoices := get_order_invoices(sales_order.name):
 		return _("it is invoiced already: {0}").format(", ".join(row.name for row in invoices)), False
+	# The old program invoiced it, and a person finishes by hand what the import left
+	if is_imported(sales_order.name):
+		return _("a WooCommerce Order Import made it"), False
 	if not is_paid_by_app(sales_order.name):
 		return _("no payment of Polish Payments' pays it"), False
 	# A payment the processor says it gave back is a person's to settle, until they mark it dealt with

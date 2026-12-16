@@ -160,3 +160,30 @@ def set_integrations_live(test, live: bool = True) -> None:
 	patcher = patch.object(switch, "read_setting", return_value=1 if live else None)
 	patcher.start()
 	test.addCleanup(patcher.stop)
+
+
+def make_import_log(sales_order, result: str = "Needs Review", woocommerce_id=None) -> str:
+	"""
+	A WooCommerce Order Import of the shop that made the Sales Order, and its log's row of the order, written as
+	rows: the import's job makes them
+	"""
+	order_import = frappe.get_doc(
+		{
+			"doctype": "WooCommerce Order Import",
+			"name": frappe.generate_hash(length=10),
+			"woocommerce_server": SERVER,
+		}
+	)
+	order_import.db_insert()
+	log = frappe.get_doc(
+		{
+			"doctype": "WooCommerce Order Import Log",
+			"name": frappe.generate_hash(length=10),
+			"order_import": order_import.name,
+			"result": result,
+			"woocommerce_id": str(woocommerce_id or sales_order.woocommerce_id),
+			"sales_order": sales_order.name if result in ("Paid", "Needs Review") else None,
+		}
+	)
+	log.db_insert()
+	return log.name
