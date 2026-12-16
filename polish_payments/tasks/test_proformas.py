@@ -6,7 +6,7 @@ from erpnext.controllers.accounts_controller import update_child_qty_rate
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import ProformaInvoice
 from frappe import _dict
 from frappe.tests import IntegrationTestCase
-from frappe.utils import add_days, today
+from frappe.utils import add_days, add_to_date, now_datetime, today
 
 from polish_payments.install import set_up
 from polish_payments.payment_methods import (
@@ -312,6 +312,20 @@ class TestUnpaidBankTransfers(ProformaCase):
 		self.assertEqual(card["route"], ["List", "Sales Order"])
 		self.assertEqual(card["route_options"], {"name": ["in", [unpaid.name]]})
 
+	def test_who_cannot_read_sales_orders_sees_the_unpaid_proformas(self):
+		self.make_proforma(7111, days_ago=8)
+		_unpaid, overdue = self.make_proforma(7114, days_ago=8)
+		has_permission = frappe.has_permission
+
+		def no_sales_orders(doctype, *args, **kwargs):
+			return False if doctype == "Sales Order" else has_permission(doctype, *args, **kwargs)
+
+		with patch("frappe.has_permission", side_effect=no_sales_orders):
+			card = proformas.get_unpaid_bank_transfers_card()
+		self.assertEqual(card["value"], 2)
+		self.assertEqual(card["route"], ["List", "Proforma Invoice"])
+		self.assertIn(overdue, card["route_options"]["name"][1])
+
 
 class TestMissingProformas(ProformaCase):
 	"""
@@ -338,7 +352,18 @@ class TestMissingProformas(ProformaCase):
 		paid = self.add_stored_order(7205)
 		frappe.db.set_value("Sales Order", paid.name, "advance_paid", paid.grand_total)
 		make_import_log(self.add_stored_order(7206))
-		self.add_stored_order(7207, transaction_date=add_days(today(), -90))
+		# Made more than RETRY_PROFORMAS_FOR_DAYS ago, though dated within lookback_days: not mailed now
+		old = self.add_stored_order(7207)
+		frappe.db.set_value(
+			"Sales Order",
+			old.name,
+			"creation",
+			add_to_date(now_datetime(), days=-proformas.RETRY_PROFORMAS_FOR_DAYS - 1),
+			update_modified=False,
+		)
+		# A proforma a person cancelled is theirs: none is made again
+		cancelled = self.add_stored_order(7208)
+		frappe.get_doc("Proforma Invoice", proformas.make_proforma(cancelled.name)).cancel()
 		self.assertEqual(proformas.get_orders_without_proforma(), [missing.name])
 
 		self.enqueue.reset_mock()

@@ -115,13 +115,48 @@ def get_unpayable_reason(sales_order) -> str | None:
 	return None
 
 
+class ImportedOrders:
+	"""
+	The Sales Orders a WooCommerce Order Import made (`is_imported`), read once, for a run or a list that asks
+	about many: the Sales Orders the import's log names, and the WooCommerce orders (shop, id) it made them of
+	"""
+
+	def __init__(self):
+		log = frappe.qb.DocType("WooCommerce Order Import Log")
+		order_import = frappe.qb.DocType("WooCommerce Order Import")
+		rows = (
+			frappe.qb.from_(log)
+			.join(order_import)
+			.on(order_import.name == log.order_import)
+			.select(log.sales_order, order_import.woocommerce_server, log.woocommerce_id)
+			.where(log.result.isin(IMPORTED_RESULTS))
+		).run(as_dict=True)
+		self.sales_orders = {row.sales_order for row in rows if row.sales_order}
+		self.orders = {
+			(row.woocommerce_server, cstr(row.woocommerce_id))
+			for row in rows
+			if row.woocommerce_server and row.woocommerce_id
+		}
+
+	def has(self, sales_order: str, woocommerce_server: str | None, woocommerce_id) -> bool:
+		"""
+		Whether the import made the Sales Order, or another of its WooCommerce order
+		"""
+		if sales_order in self.sales_orders:
+			return True
+		return bool(woocommerce_server and woocommerce_id) and (
+			(woocommerce_server, cstr(woocommerce_id)) in self.orders
+		)
+
+
 def is_imported(sales_order: str) -> bool:
 	"""
 	Whether a WooCommerce Order Import made the Sales Order, or another of its WooCommerce order (the one an
 	amendment amends): conduit's WooCommerce Order Import Log lists it, Paid or Needs Review. The app leaves
 	such an order alone, whatever happens to it later: the old program invoiced it, and a person finishes by
 	hand what the import couldn't. Read from the log, which stays, not from the flag
-	`frappe.flags.woocommerce_order_import`, which is set only while the import runs.
+	`frappe.flags.woocommerce_order_import`, which is set only while the import runs. For one order, as under its
+	lock; a list of many reads them all once (`ImportedOrders`).
 	"""
 	order = frappe.db.get_value(
 		"Sales Order", sales_order, ["woocommerce_server", "woocommerce_id"], as_dict=True

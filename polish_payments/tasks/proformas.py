@@ -19,7 +19,13 @@ from erpnext.selling.doctype.proforma_invoice.proforma_invoice import send_profo
 from frappe.query_builder import Case
 from frappe.utils import add_days, add_to_date, cint, cstr, flt, now_datetime, today
 
-from polish_payments.booking import get_unpayable_reason, is_submitted, order_lock
+from polish_payments.booking import (
+	ImportedOrders,
+	get_order_payments,
+	get_unpayable_reason,
+	is_submitted,
+	order_lock,
+)
 from polish_payments.live import skip_unless_live
 from polish_payments.payment_methods import (
 	GATEWAY_ID_FIELD,
@@ -30,11 +36,12 @@ from polish_payments.payment_methods import (
 	has_stored_gateways,
 )
 from polish_payments.proforma_print import PRINT_FORMAT
-from polish_payments.tasks.check_payments import DEFAULT_LOOKBACK_DAYS
 from polish_payments.transactions import savepoint
 
 # A bank transfer that isn't paid this many days after its proforma is counted on the workspace
 UNPAID_AFTER_DAYS = 7
+# The daily sweep makes the proformas that are missing only of the Sales Orders made this many days ago at most
+RETRY_PROFORMAS_FOR_DAYS = 7
 
 
 def enqueue_proforma(doc, method=None) -> None:
@@ -265,11 +272,13 @@ def enqueue_missing_proformas() -> None:
 def get_orders_without_proforma(created_before=None) -> list[str]:
 	"""
 	The Sales Orders of bank transfer orders that `make_proforma` would make a proforma of and that have none,
-	while Polish Payments Settings' `make_proformas` is ticked: submitted, of a shop, dated within
-	`lookback_days`, not On Hold, Closed or Completed, whose gateway conduit keeps on them maps to the bank
-	transfer Mode of Payment, without a submitted proforma, and taking payment (`get_unpayable_reason`: nothing
-	pays them, and no WooCommerce Order Import made them). Those whose gateway only the shop knows are left out,
-	as the shop isn't read for them every day. `created_before`: only Sales Orders made before then.
+	while Polish Payments Settings' `make_proformas` is ticked: submitted, of a shop, made within
+	RETRY_PROFORMAS_FOR_DAYS (so turning `make_proformas` on, or a new conduit filling in the gateways, doesn't
+	email a proforma to every customer of the past weeks), not On Hold, Closed or Completed, whose gateway conduit
+	keeps on them maps to the bank transfer Mode of Payment, without a proforma of any docstatus (one a person
+	cancelled, or left a draft, is theirs), and taking payment: nothing pays them, and no WooCommerce Order Import
+	made them. Those whose gateway only the shop knows are left out, as the shop isn't read for them every day.
+	`created_before`: only Sales Orders made before then.
 	"""
 	bank_transfer = get_bank_transfer_mode_of_payment()
 	if not (
@@ -285,20 +294,16 @@ def get_orders_without_proforma(created_before=None) -> list[str]:
 	}
 	if not gateways:
 		return []
-	lookback_days = cint(frappe.db.get_single_value(SETTINGS, "lookback_days")) or DEFAULT_LOOKBACK_DAYS
 	sales_order = frappe.qb.DocType("Sales Order")
 	proforma = frappe.qb.DocType("Proforma Invoice")
-	with_proforma = (
-		frappe.qb.from_(proforma).select(proforma.sales_order).where(proforma.docstatus == 1).distinct()
-	)
+	with_proforma = frappe.qb.from_(proforma).select(proforma.sales_order).distinct()
 	query = (
 		frappe.qb.from_(sales_order)
 		.select(
 			sales_order.name,
-			sales_order.docstatus,
-			sales_order.status,
 			sales_order.advance_paid,
 			sales_order.woocommerce_server,
+			sales_order.woocommerce_id,
 			getattr(sales_order, GATEWAY_ID_FIELD),
 		)
 		.where(
@@ -307,17 +312,27 @@ def get_orders_without_proforma(created_before=None) -> list[str]:
 			& sales_order.woocommerce_server.isin(sorted({server for server, _gateway in gateways}))
 			& sales_order.woocommerce_id.isnotnull()
 			& (sales_order.woocommerce_id != "")
-			& (sales_order.transaction_date >= add_days(today(), -lookback_days))
+			& (sales_order.creation >= add_to_date(now_datetime(), days=-RETRY_PROFORMAS_FOR_DAYS))
+			& (sales_order.advance_paid <= 0)
 			& sales_order.name.notin(with_proforma)
 		)
 		.orderby(sales_order.name)
 	)
 	if created_before:
 		query = query.where(sales_order.creation < created_before)
+	rows = [
+		row
+		for row in query.run(as_dict=True)
+		if (row.woocommerce_server, get_stored_gateway(row)) in gateways
+	]
+	if not rows:
+		return []
+	imported = ImportedOrders()
 	return [
 		row.name
-		for row in query.run(as_dict=True)
-		if (row.woocommerce_server, get_stored_gateway(row)) in gateways and not get_unpayable_reason(row)
+		for row in rows
+		if not imported.has(row.name, row.woocommerce_server, row.woocommerce_id)
+		and not get_order_payments(row.name)
 	]
 
 
@@ -369,7 +384,15 @@ def get_unpaid_bank_transfers_card(filters: str | dict | list | None = None) -> 
 	which opens their Sales Orders
 	"""
 	frappe.has_permission("Proforma Invoice", "read", throw=True)
-	frappe.has_permission("Sales Order", "read", throw=True)
+	if not frappe.has_permission("Sales Order", "read"):
+		# Who can't open Sales Orders sees the unpaid proformas only, in their own list
+		names = get_unpaid_proformas()
+		return {
+			"value": len(names),
+			"fieldtype": "Int",
+			"route": ["List", "Proforma Invoice"],
+			"route_options": {"name": ["in", names or [""]]},
+		}
 	names = get_unpaid_bank_transfers()
 	return {
 		"value": len(names),
