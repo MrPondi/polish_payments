@@ -203,6 +203,19 @@ class TestPaidByHand(SweepCase):
 		sweep.sweep()
 		self.assertEqual(self.get_confirmation(sales_order.name).status, "Paid by Hand")
 
+	def test_one_przelewy24_refuses_to_answer_about_is_settled_all_the_same(self):
+		from polish_payments.przelewy24.client import Przelewy24AnswerError
+
+		sales_order = self.add_order_needing_review()
+		self.book_by_hand(sales_order.name)
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError("400: bad session")
+		sweep.sweep()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(confirmation.status, "Paid by Hand")
+		self.assertIn("400: bad session", confirmation.message)
+		# Nothing is left to ask about it
+		self.assertFalse(confirmation.issue)
+
 	def test_a_processor_that_can_not_be_asked_leaves_it(self):
 		from polish_payments.przelewy24.client import Przelewy24Error
 

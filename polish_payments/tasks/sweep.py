@@ -54,6 +54,8 @@ from polish_payments.tasks.check_payments import (
 	BOOKED,
 	DEFAULT_LOOKBACK_DAYS,
 	PAID_BY_HAND,
+	Outages,
+	ask,
 	record_confirmation,
 )
 
@@ -234,19 +236,20 @@ def recheck_confirmations() -> None:
 	"""
 	Ask each enabled processor again about its confirmations that a person may have to look at: those Needs
 	Review whose Sales Order a person has paid in full since, and the payments booked within `lookback_days`, for
-	a refund. Each is committed under its order's lock. A processor that can't be asked isn't asked again in
-	this run; what wasn't asked is asked the next day.
+	a refund. Each is committed under its order's lock. One the processor couldn't be asked about is left, and
+	asked the next day; a processor that can't be asked at all, or is down, isn't asked again in this run
+	(`check_payments.Outages`).
 	"""
 	processors = {processor.name: processor for processor in get_enabled_processors().values()}
 	if not processors:
 		return
 	rows = [*get_paid_by_hand_rows(processors), *get_booked_rows(processors)]
 	orders = load_wc_orders(rows, processors)
-	unreachable = set()
+	outages = Outages("Polish Payments' daily sweep")
 	for row in rows:
 		processor = processors[row.processor]
 		wc_order = orders.get((row.woocommerce_server, cstr(row.woocommerce_id)))
-		if processor.name in unreachable:
+		if outages.skips(processor):
 			continue
 		if not wc_order:
 			# Left as it is, and asked again tomorrow: a Needs Review one is listed meanwhile (UNSETTLED)
@@ -262,13 +265,14 @@ def recheck_confirmations() -> None:
 					check_refund(row, wc_order, processor)
 				# Before the lock is let go, as the hourly check does
 				commit()
-		except ProcessorError:
+		except ProcessorError as error:
 			rollback()
-			unreachable.add(processor.name)
-			frappe.log_error(f"{processor.name} couldn't be asked by the daily sweep")
+			outages.failed(processor, error, row.sales_order)
 		except Exception:
 			rollback()
 			frappe.log_error(f"Polish Payments' daily sweep: {row.name} of {row.sales_order} failed")
+		else:
+			outages.answered(processor)
 
 
 def get_paid_by_hand_rows(processors: dict | None = None) -> list:
@@ -391,7 +395,9 @@ def settle_paid_by_hand(row, wc_order, processor) -> None:
 	if not payments:
 		return
 	sales_order = frappe.get_doc("Sales Order", row.sales_order)
-	result = processor.check(sales_order, wc_order)
+	result = ask(processor, sales_order, wc_order)
+	# Paid by hand, it is settled even when the processor won't answer about it: there is nothing left to ask
+	result.request_failed = False
 	booked = find_booked_payment(result.external_id) if result.external_id else None
 	payment_entry = booked if booked in payments else payments[0]
 	result.message = _("Paid by hand on {0}, so Polish Payments books nothing. {1} says now: {2}").format(
@@ -408,7 +414,7 @@ def check_refund(row, wc_order, processor) -> None:
 	"""
 	Whether the processor says a payment booked was given back: flagged if so, and only flagged
 	"""
-	result = processor.check(frappe.get_doc("Sales Order", row.sales_order), wc_order)
+	result = ask(processor, frappe.get_doc("Sales Order", row.sales_order), wc_order)
 	if result.refunded:
 		flag_refund(row.name, processor, result)
 	else:

@@ -22,8 +22,24 @@ NEEDS_REVIEW = "Needs Review"
 
 class ProcessorError(Exception):
 	"""
-	A processor couldn't be asked, or didn't answer as documented. It says nothing about the order, so nothing
-	is recorded for it.
+	A processor couldn't be asked about an order: it couldn't be reached, or was busy or failing, after the
+	client's retries. It says nothing about the order, so nothing is recorded for it, and the order is asked
+	again the next run.
+	"""
+
+
+class ProcessorUnavailable(ProcessorError):
+	"""
+	The processor can't be asked at all: it refuses the credentials (401), or the site may not call it. A run
+	asks it nothing more.
+	"""
+
+
+class UnexpectedAnswer(ProcessorError):
+	"""
+	The processor refused the request about one order (any 4xx but 401, 404 and 429), or answered it as its API
+	doesn't say. Asking again won't change that: the order's confirmation is Needs Review with the processor's
+	message, and the hourly check doesn't ask about it again until a person marks it dealt with.
 	"""
 
 
@@ -59,7 +75,8 @@ class CheckResult:
 	What a processor said about an order: PAID (with the amount, its currency, when it was paid and the
 	transaction's id), WAITING, REFUSED or NEEDS_REVIEW, with its own status and a message for a person, and
 	what the processor kept of the payment (its fee, in the payment's currency), when it says, and whether it
-	says the payment was given back to the customer (`refunded`), which the daily sweep flags on a payment booked
+	says the payment was given back to the customer (`refunded`), which the daily sweep flags on a payment booked,
+	and whether it refused the request about the order, or answered it oddly (`request_failed`)
 	"""
 
 	status: str
@@ -71,6 +88,8 @@ class CheckResult:
 	paid_at: datetime | None = None
 	fee: float | None = None
 	refunded: bool = False
+	# The processor refused the request about the order, or answered it oddly (UnexpectedAnswer)
+	request_failed: bool = False
 	details: dict = field(default_factory=dict)
 
 

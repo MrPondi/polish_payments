@@ -12,8 +12,11 @@ from polish_payments.booking import is_imported
 from polish_payments.install import set_up
 from polish_payments.live import read_setting
 from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
+from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
+	mark_issue_checked,
+)
 from polish_payments.przelewy24 import check as przelewy24
-from polish_payments.przelewy24.client import Przelewy24Error
+from polish_payments.przelewy24.client import Przelewy24AnswerError, Przelewy24Error, Przelewy24Unavailable
 from polish_payments.tasks import check_payments, invoices
 from polish_payments.tasks.check_payments import check_payment, check_payments_now
 from polish_payments.tests.fixtures import (
@@ -345,13 +348,95 @@ class TestPickingOrders(CheckCase):
 		check_payments.check_payments()
 		self.client.get_transaction_by_session_id.assert_not_called()
 
-	def test_a_processor_that_can_not_be_asked_is_left_for_the_next_run(self):
+
+class TestFailures(CheckCase):
+	"""
+	One order Przelewy24 fails to answer about never stops the others; refused credentials and an outage do
+	"""
+
+	def answer_with(self, errors: dict):
+		"""
+		Przelewy24 raises the error given for a session, and answers the others
+		"""
+
+		def answer(session_id, **kwargs):
+			if error := errors.get(session_id):
+				raise error
+			return self.transactions.get(session_id)
+
+		self.client.get_transaction_by_session_id.side_effect = answer
+
+	def test_refused_credentials_stop_the_run(self):
 		first = self.add_order(woocommerce_id=7001)
 		self.add_order(woocommerce_id=7002)
-		self.client.get_transaction_by_session_id.side_effect = Przelewy24Error("401")
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24Unavailable("401")
 		check_payments.check_payments()
 		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 1)
 		self.assertFalse(self.get_confirmation(first.name))
+		frappe.log_error.assert_called_once()
+
+	def test_an_order_przelewy24_could_not_be_asked_about_is_left_for_the_next_run(self):
+		first = self.add_order(woocommerce_id=7001)
+		second = self.add_order(woocommerce_id=7002)
+		self.answer_with({"7001_abc": Przelewy24Error("503: busy")})
+		check_payments.check_payments()
+		self.assertFalse(self.get_confirmation(first.name))
+		self.assert_booked(second.name)
+		frappe.log_error.assert_called_once()
+
+		self.answer_with({})
+		check_payments.check_payments()
+		self.assert_booked(first.name)
+
+	def test_an_outage_stops_the_run_after_several_orders_in_a_row(self):
+		for woocommerce_id in range(7001, 7006):
+			self.add_order(woocommerce_id=woocommerce_id)
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24Error("couldn't be reached")
+		check_payments.check_payments()
+		self.assertEqual(
+			self.client.get_transaction_by_session_id.call_count, check_payments.MAX_FAILED_IN_A_ROW
+		)
+
+	def test_an_answer_between_failures_counts_them_again(self):
+		orders = [self.add_order(woocommerce_id=woocommerce_id) for woocommerce_id in range(7001, 7006)]
+		down = Przelewy24Error("couldn't be reached")
+		self.answer_with({"7001_abc": down, "7002_abc": down, "7004_abc": down, "7005_abc": down})
+		check_payments.check_payments()
+		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 5)
+		self.assert_booked(orders[2].name)
+
+	def test_an_order_przelewy24_refuses_to_answer_about_needs_review_until_a_person_says(self):
+		refused = self.add_order(woocommerce_id=7001)
+		other = self.add_order(woocommerce_id=7002)
+		self.answer_with({"7001_abc": Przelewy24AnswerError("Przelewy24 answered 400: Invalid sessionId")})
+		check_payments.check_payments()
+		self.assert_booked(other.name)
+		confirmation = self.get_confirmation(refused.name)
+		self.assertEqual((confirmation.status, confirmation.issue), ("Needs Review", "Request Failed"))
+		self.assertIn("Invalid sessionId", confirmation.message)
+		self.assertIn("Invalid sessionId", confirmation.issue_message)
+		frappe.log_error.assert_not_called()
+
+		# Not asked again, hour after hour
+		self.client.reset_mock()
+		check_payments.check_payments()
+		self.client.get_transaction_by_session_id.assert_not_called()
+
+		# A person marks it dealt with: it is asked again, and a new failure puts it back
+		mark_issue_checked(confirmation.name)
+		check_payments.check_payments()
+		self.assertEqual(self.client.get_transaction_by_session_id.call_count, 1)
+		confirmation.reload()
+		self.assertEqual(confirmation.issue, "Request Failed")
+		self.assertIsNone(confirmation.issue_checked_on)
+
+		# Answered at last, it is booked and the issue goes
+		mark_issue_checked(confirmation.name)
+		self.answer_with({})
+		check_payments.check_payments()
+		self.assert_booked(refused.name)
+		confirmation.reload()
+		self.assertFalse(confirmation.issue)
 
 
 class TestImported(CheckCase):
@@ -396,8 +481,15 @@ class TestCheckOneOrder(CheckCase):
 
 	def test_a_processor_that_can_not_be_asked_says_so(self):
 		sales_order = self.add_order()
-		self.client.get_transaction_by_session_id.side_effect = Przelewy24Error("401")
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24Unavailable("401")
 		self.assertRaisesRegex(frappe.ValidationError, "401", check_payment, sales_order.name)
+
+	def test_an_order_przelewy24_refuses_to_answer_about_needs_review(self):
+		sales_order = self.add_order()
+		self.client.get_transaction_by_session_id.side_effect = Przelewy24AnswerError("400: bad")
+		result = check_payment(sales_order.name)
+		self.assertEqual(result["status"], "Needs Review")
+		self.assertIn("400: bad", result["message"])
 
 
 class TestCheckPaymentsNow(CheckCase):

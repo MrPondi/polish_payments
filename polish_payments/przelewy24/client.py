@@ -4,7 +4,9 @@ only: it asks what became of a transaction, and never charges, refunds or change
 
 It takes Basic auth, the POS id and the panel's report key, through an httpx.Client of its own, whose way out
 is Przelewy24Transport. A request that Przelewy24 turns away as busy (429), that fails (5xx) or whose
-connection drops is sent again (`retries.get_retry_delay`, as conduit's WooCommerce client does). Failed
+connection drops is sent again (`retries.get_retry_delay`, as conduit's WooCommerce client does). What still
+fails is raised as `read_json` says: refused credentials stop a run, a busy, failing or unreachable Przelewy24
+skips the order for this run, and any other refusal, or an odd answer, is the order's to review. Failed
 requests, and all of them while the settings' Log All Requests is ticked, are kept as Integration Requests
 (service "Przelewy24"), written with `frappe.deferred_insert`, so a rolled-back job keeps its log. The report
 key, sent in the Authorization header, is never kept in them.
@@ -30,7 +32,7 @@ from frappe.utils import cstr
 from frappe.utils.caching import request_cache
 
 from polish_payments.live import get_off_message, integrations_live
-from polish_payments.processors import ProcessorError
+from polish_payments.processors import ProcessorError, ProcessorUnavailable, UnexpectedAnswer
 from polish_payments.retries import get_retry_delay
 
 SERVICE = "Przelewy24"
@@ -47,7 +49,19 @@ REFERENCE = "polish_payments.reference"
 
 class Przelewy24Error(ProcessorError):
 	"""
-	Przelewy24 couldn't be asked, or didn't answer as its API says it does
+	Przelewy24 couldn't be asked: it couldn't be reached, or was busy (429) or failing (5xx) after the retries
+	"""
+
+
+class Przelewy24Unavailable(Przelewy24Error, ProcessorUnavailable):
+	"""
+	Przelewy24 can't be asked at all: it refuses the credentials (401), or the site or test may not call it
+	"""
+
+
+class Przelewy24AnswerError(Przelewy24Error, UnexpectedAnswer):
+	"""
+	Przelewy24 refused the request (a 4xx but 401, 404 and 429), or didn't answer as its API says it does
 	"""
 
 
@@ -119,20 +133,28 @@ class Przelewy24Client:
 		body = self.read_json(response)
 		data = body.get("data") if isinstance(body, dict) else None
 		if not isinstance(data, dict):
-			raise Przelewy24Error(
+			raise Przelewy24AnswerError(
 				_("Przelewy24 answered without the transaction: {0}").format(response.text[:500])
 			)
 		return data
 
 	def read_json(self, response: httpx.Response):
+		"""
+		The answer's JSON. An error is said as Przelewy24 says it: refused credentials (401) as unavailable, a
+		busy (429) or failing (5xx) Przelewy24, still so after the retries, as an error that may pass, and any
+		other refusal, or an answer that isn't JSON, as an unexpected answer, which asking again won't change.
+		"""
 		if response.is_error:
-			raise Przelewy24Error(
-				_("Przelewy24 answered {0}: {1}").format(response.status_code, describe_error(response))
-			)
+			message = _("Przelewy24 answered {0}: {1}").format(response.status_code, describe_error(response))
+			if response.status_code == 401:
+				raise Przelewy24Unavailable(message)
+			if response.status_code == 429 or response.status_code >= 500:
+				raise Przelewy24Error(message)
+			raise Przelewy24AnswerError(message)
 		try:
 			return response.json()
 		except ValueError:
-			raise Przelewy24Error(
+			raise Przelewy24AnswerError(
 				_("Przelewy24 answered something that isn't JSON: {0}").format(response.text[:500])
 			)
 
@@ -168,12 +190,12 @@ class Przelewy24Transport(httpx.BaseTransport):
 		# sandbox, never production
 		if frappe.in_test and frappe.flags.live_test:
 			if not url.startswith(SANDBOX_URL):
-				raise Przelewy24Error(f"Live tests must not call Przelewy24's production: {url}")
+				raise Przelewy24Unavailable(f"Live tests must not call Przelewy24's production: {url}")
 		elif frappe.in_test and not self.mocked:
-			raise Przelewy24Error(f"Tests must not call Przelewy24: {url}")
+			raise Przelewy24Unavailable(f"Tests must not call Przelewy24: {url}")
 		# A restored or copied site never calls a real service: only one whose config says so
 		if not self.mocked and not integrations_live():
-			raise Przelewy24Error(get_off_message(SERVICE))
+			raise Przelewy24Unavailable(get_off_message(SERVICE))
 		started = monotonic()
 		for attempt in count():
 			sent = monotonic()

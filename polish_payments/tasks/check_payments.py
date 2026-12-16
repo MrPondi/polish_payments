@@ -14,7 +14,13 @@ under conduit's lock of the order, and what its processor said is kept in a Paym
   registry has the id already. Booked.
 - Waiting: asked again the next hour, while the Sales Order is within `lookback_days`.
 - Refused: nothing booked; the Sales Order gets a comment, as the customer has to pay another way.
-- Needs Review: anything that doesn't add up, for a person. Asked again the next hour.
+- Needs Review: anything that doesn't add up, for a person. Asked again the next hour, but when the processor
+  refused to answer about the order, or answered it oddly: that one isn't asked again until a person marks its
+  issue (Request Failed) dealt with.
+
+One order the processor fails to answer about never stops the others: it is logged and asked the next hour.
+Only a processor that refuses the credentials, or fails several orders in a row (an outage), isn't asked again
+in the run.
 
 Nothing is asked while the site's `integrations_live` is off (`live.py`): the hourly run skips, the buttons say
 why.
@@ -56,6 +62,8 @@ from polish_payments.processors import (
 	CheckResult,
 	Processor,
 	ProcessorError,
+	ProcessorUnavailable,
+	UnexpectedAnswer,
 	get_enabled_processors,
 )
 from polish_payments.transactions import savepoint
@@ -65,6 +73,12 @@ from polish_payments.transactions import savepoint
 BOOKED = "Booked"
 PAID_BY_HAND = "Paid by Hand"
 DEFAULT_LOOKBACK_DAYS = 60
+# How many orders in a row a processor may fail to answer about (unreachable, busy or failing, after the
+# client's retries) before a run stops asking it: an outage
+MAX_FAILED_IN_A_ROW = 3
+# The issue of a confirmation whose order the processor refused to answer about, or answered oddly: the hourly
+# check doesn't ask about it again until a person marks it dealt with
+REQUEST_FAILED = "Request Failed"
 # What the checks read of a WooCommerce order
 ORDER_FIELDS = ["payment_method", "total", "currency", "meta_data"]
 # What a Payment Confirmation says, whose change makes it saved (and versioned) again
@@ -80,35 +94,35 @@ KEPT_FIELDS = (
 	"currency",
 	"paid_at",
 	"payment_entry",
+	"issue",
+	"issue_message",
+	"issue_checked_on",
 )
 
 
 def check_payments(processor: str | None = None) -> None:
 	"""
 	Scheduler (hourly_long): check the unpaid Sales Orders of the enabled processors, or of the one named. Each
-	order is committed when checked, under its lock, and one that fails is rolled back and logged, without stopping the others.
-	A processor that can't be asked isn't asked again in this run.
+	order is committed when checked, under its lock, and one that fails is rolled back and logged, without
+	stopping the others: one the processor couldn't be asked about is asked again the next run, and one it refused
+	to answer about is Needs Review (`ask`). Only a processor that can't be asked at all, or that failed to answer
+	about several orders in a row, isn't asked again in this run (`Outages`).
 	"""
 	processors = get_enabled_processors()
 	if processor:
 		processors = {mode: enabled for mode, enabled in processors.items() if enabled.name == processor}
 	if not processors or skip_unless_live("Polish Payments' check of the payments"):
 		return
-	unreachable = set()
+	outages = Outages("Polish Payments' check of the payments")
 	for sales_order, wc_order, processor in get_orders_to_check(processors):
-		if processor.name in unreachable:
+		if outages.skips(processor):
 			continue
 		try:
 			# Committed by check_order, under the order's lock
-			check_order(sales_order, wc_order, processor)
-		except ProcessorError:
+			confirmation = check_order(sales_order, wc_order, processor)
+		except ProcessorError as error:
 			rollback()
-			unreachable.add(processor.name)
-			frappe.log_error(
-				f"{processor.name} couldn't be asked",
-				reference_doctype="Sales Order",
-				reference_name=sales_order,
-			)
+			outages.failed(processor, error, sales_order)
 		except Exception:
 			rollback()
 			frappe.log_error(
@@ -116,6 +130,47 @@ def check_payments(processor: str | None = None) -> None:
 				reference_doctype="Sales Order",
 				reference_name=sales_order,
 			)
+		else:
+			if confirmation:
+				outages.answered(processor)
+
+
+class Outages:
+	"""
+	The processors a run stops asking: one that can't be asked at all (ProcessorUnavailable: it refuses the
+	credentials), and one that MAX_FAILED_IN_A_ROW orders in a row couldn't be asked about, as it is down. An
+	order it couldn't be asked about is only logged and left: the next run asks again.
+	"""
+
+	def __init__(self, run: str):
+		self.run = run
+		self.stopped = set()
+		self.failed_in_a_row = defaultdict(int)
+
+	def skips(self, processor: Processor) -> bool:
+		return processor.name in self.stopped
+
+	def answered(self, processor: Processor) -> None:
+		self.failed_in_a_row[processor.name] = 0
+
+	def failed(self, processor: Processor, error: ProcessorError, sales_order: str) -> None:
+		"""
+		Log that the processor couldn't be asked about the order, and stop asking it in this run when it can't
+		be asked at all, or is down. Call it while handling the error, so its log has the traceback.
+		"""
+		self.failed_in_a_row[processor.name] += 1
+		stops = (
+			isinstance(error, ProcessorUnavailable)
+			or self.failed_in_a_row[processor.name] >= MAX_FAILED_IN_A_ROW
+		)
+		if stops:
+			self.stopped.add(processor.name)
+		frappe.log_error(
+			f"{self.run}: {processor.name} couldn't be asked"
+			+ (", so it isn't asked again in this run" if stops else f" about {sales_order}"),
+			reference_doctype="Sales Order",
+			reference_name=sales_order,
+		)
 
 
 def commit():
@@ -130,8 +185,10 @@ def rollback():
 def get_orders_to_check(processors: dict[str, Processor]):
 	"""
 	(Sales Order, WooCommerce order, processor) of each unpaid Sales Order within the lookback whose order's
-	gateway maps to an enabled processor's Mode of Payment, and that no WooCommerce Order Import made. A Sales Order whose gateway conduit keeps, and maps
-	to none, isn't read from the shop; the others are, for the processors' meta and the gateway as it is now.
+	gateway maps to an enabled processor's Mode of Payment, and that no WooCommerce Order Import made, but those
+	whose processor refused to answer about them (`get_orders_not_asked`). A Sales Order whose gateway conduit
+	keeps, and maps to none, isn't read from the shop; the others are, for the processors' meta and the gateway as
+	it is now.
 	"""
 	method_map = get_payment_method_map()
 	servers = sorted({server for (server, _), mode in method_map.items() if mode in processors})
@@ -169,7 +226,11 @@ def get_orders_to_check(processors: dict[str, Processor]):
 			by_server[row.woocommerce_server].append(row)
 
 	meta_keys = sorted({key for processor in processors.values() for key in processor.meta_keys})
+	not_asked = get_orders_not_asked()
 	for server, rows in by_server.items():
+		rows = [row for row in rows if row.name not in not_asked]
+		if not rows:
+			continue
 		try:
 			wc_orders = load_orders(server, [row.woocommerce_id for row in rows], meta_keys)
 		except Exception:
@@ -183,6 +244,20 @@ def get_orders_to_check(processors: dict[str, Processor]):
 			mode_of_payment = method_map.get((server, cstr(wc_order.get("payment_method")).strip()))
 			if processor := processors.get(mode_of_payment):
 				yield row.name, wc_order, processor
+
+
+def get_orders_not_asked() -> set[str]:
+	"""
+	The Sales Orders the hourly check doesn't ask about: those whose processor refused to answer about them, or
+	answered oddly, until a person marks the confirmation's issue dealt with
+	"""
+	return set(
+		frappe.get_all(
+			"Payment Confirmation",
+			filters={"issue": REQUEST_FAILED, "issue_checked_on": ["is", "not set"]},
+			pluck="sales_order",
+		)
+	)
 
 
 def load_orders(server: str, ids: list[str], meta_keys: list[str]) -> dict:
@@ -207,13 +282,32 @@ def check_order(sales_order_name: str, wc_order, processor: Processor):
 		sales_order = frappe.get_doc("Sales Order", sales_order_name)
 		if get_unpayable_reason(sales_order):
 			return None
-		result = processor.check(sales_order, wc_order)
+		result = ask(processor, sales_order, wc_order)
 		payment_entry = None
 		if result.status == PAID:
 			result, payment_entry = book(sales_order, processor, result)
 		confirmation = record_confirmation(sales_order, processor, result, payment_entry)
 		commit()
 		return confirmation
+
+
+def ask(processor: Processor, sales_order, wc_order) -> CheckResult:
+	"""
+	What the processor says about the order. When it refused to answer about it, or answered as its API doesn't
+	say, asking again won't change that: it is Needs Review, with the processor's message, and `request_failed`.
+
+	Raises:
+		ProcessorError: The processor couldn't be asked
+	"""
+	try:
+		return processor.check(sales_order, wc_order)
+	except UnexpectedAnswer as error:
+		return CheckResult(
+			NEEDS_REVIEW,
+			processor_status=_("request failed"),
+			message=strip_html(cstr(error)),
+			request_failed=True,
+		)
 
 
 def book(sales_order, processor: Processor, result: CheckResult) -> tuple[CheckResult, str | None]:
@@ -382,6 +476,19 @@ def record_confirmation(
 		doc.fee = result.fee
 	if payment_entry:
 		doc.payment_entry = payment_entry
+	# Not asked again until a person marks it dealt with, which a new failure undoes; an answer clears it
+	if result.request_failed:
+		doc.update(
+			{
+				"issue": REQUEST_FAILED,
+				"issue_message": _(
+					"{0} refused to answer about this order, or answered as its API doesn't say: {1}. The hourly check doesn't ask about it again until this is marked dealt with."
+				).format(processor.name, result.message),
+				"issue_checked_on": None,
+			}
+		)
+	elif doc.issue == REQUEST_FAILED:
+		doc.update({"issue": None, "issue_message": None, "issue_checked_on": None})
 
 	checked_at = now_datetime()
 	if doc.is_new() or any(not same(before[fieldname], doc.get(fieldname)) for fieldname in KEPT_FIELDS):
