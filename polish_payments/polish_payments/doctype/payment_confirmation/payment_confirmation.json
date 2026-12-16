@@ -92,7 +92,7 @@
   {
    "fieldname": "status",
    "fieldtype": "Select",
-   "options": "Waiting\nBooked\nPaid by Hand\nRefused\nNeeds Review",
+   "options": "Waiting\nBooked\nPaid by Hand\nRefused\nNeeds Review\nOrder Cancelled",
    "label": "Status",
    "reqd": 1,
    "in_list_view": 1,
@@ -212,7 +212,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-16 12:00:00.000000",
+ "modified": "2026-12-16 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Payment Confirmation",

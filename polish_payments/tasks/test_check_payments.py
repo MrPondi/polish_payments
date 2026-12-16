@@ -11,6 +11,7 @@ from polish_payments import live
 from polish_payments.booking import ImportedOrders, is_imported
 from polish_payments.install import set_up
 from polish_payments.live import read_setting
+from polish_payments.patches import close_confirmations_of_cancelled_orders
 from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
 from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
 	mark_issue_checked,
@@ -18,7 +19,7 @@ from polish_payments.polish_payments.doctype.payment_confirmation.payment_confir
 from polish_payments.processors import get_processor
 from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.client import Przelewy24AnswerError, Przelewy24Error, Przelewy24Unavailable
-from polish_payments.tasks import check_payments, invoices
+from polish_payments.tasks import check_payments, invoices, sweep
 from polish_payments.tasks.check_payments import check_payment, check_payments_now
 from polish_payments.tests.fixtures import (
 	ABBR,
@@ -528,6 +529,107 @@ class TestFailures(CheckCase):
 		parked.reload()
 		self.assertFalse(parked.issue)
 		self.assertFalse(check_payments.get_orders_not_asked())
+
+
+class TestCancelledOrder(CheckCase):
+	"""
+	A Sales Order cancelled (the shop's order was, or a person amends it) closes what still waits on it
+	"""
+
+	def test_its_waiting_confirmation_is_closed_and_not_asked_about_again(self):
+		sales_order = self.add_order(transaction={"status": 0, "orderId": 0, "dateOfTransaction": None})
+		check_payments.check_payments()
+		self.assertEqual(self.get_confirmation(sales_order.name).status, "Waiting")
+
+		sales_order.cancel()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual(
+			(confirmation.status, confirmation.message, confirmation.processor_status),
+			("Order Cancelled", "Sales Order cancelled", "0 no payment"),
+		)
+		self.client.reset_mock()
+		check_payments.check_payments()
+		self.client.get_transaction_by_session_id.assert_not_called()
+
+	def test_a_parked_confirmation_is_closed_and_leaves_the_review_lists(self):
+		parked = self.add_order(woocommerce_id=7001)
+		self.add_order(woocommerce_id=7002, transaction={"orderId": 316000124})
+
+		def answer(session_id, **kwargs):
+			# Przelewy24 refuses to answer about this order, and answers the other
+			if session_id == "7001_abc":
+				raise Przelewy24AnswerError("Przelewy24 answered 400: Invalid sessionId")
+			return self.transactions.get(session_id)
+
+		self.client.get_transaction_by_session_id.side_effect = answer
+		check_payments.check_payments()
+		confirmation = self.get_confirmation(parked.name)
+		self.assertEqual((confirmation.status, confirmation.issue), ("Needs Review", "Request Failed"))
+		self.assertTrue(is_counted("Payments to Review", confirmation.name))
+		self.assertIn(confirmation.name, sweep.get_state("needs_review")["names"])
+
+		parked.cancel()
+		confirmation.reload()
+		self.assertEqual(confirmation.status, "Order Cancelled")
+		self.assertFalse(confirmation.issue or confirmation.issue_message)
+		# What Przelewy24 said stays
+		self.assertEqual(confirmation.processor_status, "request failed")
+		self.assertNotIn(confirmation.name, sweep.get_state("needs_review")["names"])
+		self.assertFalse(is_counted("Payments to Review", confirmation.name))
+
+	def test_what_the_processor_refused_stays(self):
+		sales_order = self.add_order()
+		refused = frappe.get_doc(
+			{
+				"doctype": "Payment Confirmation",
+				"sales_order": sales_order.name,
+				"processor": PRZELEWY24,
+				"status": "Refused",
+			}
+		).insert(ignore_permissions=True)
+		sales_order.cancel()
+		refused.reload()
+		self.assertEqual(refused.status, "Refused")
+
+	def test_its_amendment_takes_the_confirmation_of_the_same_transaction_over(self):
+		# The Sales Order's total isn't what was paid: Needs Review, with Przelewy24's transaction
+		sales_order = self.add_order(rate=1000)
+		check_payments.check_payments()
+		confirmation = self.get_confirmation(sales_order.name)
+		self.assertEqual((confirmation.status, confirmation.external_id), ("Needs Review", "316000123"))
+
+		# A person cancels it and makes its amendment, at the shop's total
+		sales_order.cancel()
+		self.assertEqual(self.get_confirmation(sales_order.name).status, "Order Cancelled")
+		amendment = make_sales_order(woocommerce_id=7001, transaction_date=ORDER_DATE)
+		check_payments.check_payments()
+		self.assert_booked(amendment.name)
+		self.assertEqual(self.get_confirmation(amendment.name).name, confirmation.name)
+		self.assertIsNone(self.get_confirmation(sales_order.name))
+
+	def test_the_patch_closes_those_cancelled_before(self):
+		sales_order = self.add_order(transaction={"status": 0, "orderId": 0, "dateOfTransaction": None})
+		check_payments.check_payments()
+		sales_order.cancel()
+		# As one cancelled before its cancel closed it
+		confirmation = self.get_confirmation(sales_order.name)
+		frappe.db.set_value("Payment Confirmation", confirmation.name, "status", "Needs Review")
+		open_order = self.add_order(
+			woocommerce_id=7002, transaction={"status": 0, "orderId": 0, "dateOfTransaction": None}
+		)
+		check_payments.check_payments()
+
+		close_confirmations_of_cancelled_orders.execute()
+		self.assertEqual(self.get_confirmation(sales_order.name).status, "Order Cancelled")
+		self.assertEqual(self.get_confirmation(open_order.name).status, "Waiting")
+
+
+def is_counted(card: str, confirmation: str) -> bool:
+	"""
+	Whether a Number Card of Payment Confirmations counts the one given
+	"""
+	filters = json.loads(frappe.db.get_value("Number Card", card, "filters_json"))
+	return bool(frappe.get_all("Payment Confirmation", filters=[*filters, ["name", "=", confirmation]]))
 
 
 class TestImported(CheckCase):

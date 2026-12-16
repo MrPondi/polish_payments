@@ -32,7 +32,7 @@ class PaymentConfirmation(Document):
 		processor: DF.Literal["Przelewy24"]
 		processor_status: DF.Data | None
 		sales_order: DF.Link
-		status: DF.Literal["Waiting", "Booked", "Paid by Hand", "Refused", "Needs Review"]
+		status: DF.Literal["Waiting", "Booked", "Paid by Hand", "Refused", "Needs Review", "Order Cancelled"]
 		woocommerce_id: DF.Data | None
 		woocommerce_server: DF.Link | None
 	# end: auto-generated types

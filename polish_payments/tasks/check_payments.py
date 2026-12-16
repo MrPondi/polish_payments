@@ -68,10 +68,14 @@ from polish_payments.processors import (
 )
 from polish_payments.transactions import savepoint
 
-# A Payment Confirmation's statuses: what the processor said, Booked for a payment the app booked, and Paid by
-# Hand for one a person booked while it waited for them (the daily sweep's)
+# A Payment Confirmation's statuses: what the processor said, Booked for a payment the app booked, Paid by Hand
+# for one a person booked while it waited for them (the daily sweep's), and Order Cancelled for one that waited
+# when its Sales Order was cancelled, which nothing asks about or counts any more
 BOOKED = "Booked"
 PAID_BY_HAND = "Paid by Hand"
+ORDER_CANCELLED = "Order Cancelled"
+# The statuses of a confirmation that still waits, for the processor or a person, which a cancel closes
+OPEN_STATUSES = (WAITING, NEEDS_REVIEW)
 DEFAULT_LOOKBACK_DAYS = 60
 # How many orders in a row a processor may fail to answer about (unreachable, busy or failing, after the
 # client's retries) before a run stops asking it: an outage
@@ -589,6 +593,27 @@ def clear_request_failed(sales_order: str, processor: str, but: str | None = Non
 	):
 		doc = frappe.get_doc("Payment Confirmation", name)
 		doc.update({"issue": None, "issue_message": None, "issue_checked_on": None})
+		doc.flags.ignore_permissions = True
+		doc.save()
+
+
+def close_confirmations(sales_order: str) -> None:
+	"""
+	Close the Sales Order's confirmations that still wait (Waiting, Needs Review), as it was cancelled: Order
+	Cancelled, which the hourly check doesn't ask about and no card counts, without a Request Failed flag. What
+	the processor said stays (and the confirmation's earlier versions). Refused, Booked and Paid by Hand are
+	facts and stay. An amendment of the order that its processor confirms takes the confirmation of the same
+	transaction over again.
+	"""
+	for name in frappe.get_all(
+		"Payment Confirmation",
+		filters={"sales_order": sales_order, "status": ["in", OPEN_STATUSES]},
+		pluck="name",
+	):
+		doc = frappe.get_doc("Payment Confirmation", name)
+		doc.update({"status": ORDER_CANCELLED, "message": _("Sales Order cancelled")})
+		if doc.issue == REQUEST_FAILED:
+			doc.update({"issue": None, "issue_message": None, "issue_checked_on": None})
 		doc.flags.ignore_permissions = True
 		doc.save()
 
