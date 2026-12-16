@@ -3,9 +3,10 @@ The shop's Sales Invoices: made once a booking of the app's leaves a Sales Order
 invoice that takes the order's advances.
 
 A Sales Order's `on_change` queues the job, as ERPNext writes `advance_paid` with `db_set` when a Payment Entry
-is submitted, and conduit writes the status so when the shop's order leaves `on-hold`: an On Hold Sales Order
-can't be invoiced, so a paid one gets its invoice once conduit releases it. The job, under the order's lock,
-checks everything again, and makes the invoice only for an order a Payment Confirmation booked.
+is submitted, and conduit writes the status so when the shop's order leaves `on-hold`. `on-hold` is a person's
+stop, not a wait for the payment: an On Hold Sales Order isn't invoiced, even paid, and gets its invoice once a
+person releases the shop's order and conduit lifts the hold. The job, under the order's lock, checks everything
+again, and makes the invoice only for an order a Payment Confirmation booked.
 
 Every invoice is made and submitted at once, in one transaction, and never left a draft: its number is final and
 gapless. While Polish Payments Settings' switch "Print Fiscal Receipts Before Consumer Invoices" is on, a
