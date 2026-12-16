@@ -230,33 +230,109 @@ class TestInvoices(CheckCase):
 		with patch.object(type(meta), "has_field", return_value=False):
 			self.assertIsNone(invoices.get_order_tax_id(sales_order))
 
-	def test_a_flagged_order_waits_until_a_person_marks_the_flag_dealt_with(self):
+	def flag(self, sales_order: str, message: str, *, finance: bool) -> None:
+		"""
+		A flag of conduit's on the Sales Order, of the kind given where the site's conduit tells kinds apart
+		"""
 		if not frappe.get_meta("Sales Order").has_field("woocommerce_sync_issue_checked_on"):
 			self.skipTest("conduit keeps no sync issues on the Sales Order")
+		values = {"woocommerce_sync_issue": message}
+		if self.has_finance_field():
+			values[invoices.FINANCE_ISSUE_FIELD] = int(finance)
+		frappe.db.set_value("Sales Order", sales_order, values)
+
+	@staticmethod
+	def has_finance_field() -> bool:
+		return frappe.get_meta("Sales Order").has_field(invoices.FINANCE_ISSUE_FIELD)
+
+	def conduit_tells_flags_apart(self):
+		"""
+		A conduit that tells finance flags from the others, whether or not the site's has them yet: without its
+		field, the Sales Order reads as having no finance flag; without its function, the contract's
+		"""
+		if invoices.conduit_tells_flags_apart():
+			return
+		self.patch(invoices, "conduit_tells_flags_apart", return_value=True)
+		if invoices.has_open_finance_issue is None:
+			self.patch(
+				invoices,
+				"has_open_finance_issue",
+				new=lambda doc: bool(
+					doc.get(invoices.FINANCE_ISSUE_FIELD) and not doc.get("woocommerce_sync_issue_checked_on")
+				),
+			)
+
+	def test_a_finance_flag_holds_the_invoice_until_a_person_marks_it_dealt_with(self):
+		# Without a conduit that tells the kinds apart, every flag is one (has_open_sync_issue)
 		sales_order = self.add_order()
 		self.order_placed_with("")
-		frappe.db.set_value(
-			"Sales Order",
+		self.flag(
 			sales_order.name,
-			"woocommerce_sync_issue",
 			"Placed as Jan Kowalski, but its Customer is Anna Nowak: check who bought it before invoicing",
+			finance=True,
 		)
 		check_payments.check_payments()
 		self.assert_booked(sales_order.name)
 		self.assertIsNone(make_invoice(sales_order.name))
 		self.assertEqual(
 			get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)),
-			"it has a WooCommerce sync issue, not yet marked dealt with",
+			"it has a WooCommerce sync issue that may make its invoice wrong, not yet marked dealt with",
 		)
 
 		# conduit's mark_sync_issue_checked writes it with db_set, which queues the job again
 		self.enqueue.reset_mock()
-		doc = frappe.get_doc("Sales Order", sales_order.name)
-		doc.db_set(
-			{"woocommerce_sync_issue_checked_by": "Administrator", "woocommerce_sync_issue_checked_on": now()}
-		)
+		values = {
+			"woocommerce_sync_issue_checked_by": "Administrator",
+			"woocommerce_sync_issue_checked_on": now(),
+		}
+		if self.has_finance_field():
+			values[invoices.FINANCE_ISSUE_FIELD] = 0
+		frappe.get_doc("Sales Order", sales_order.name).db_set(values)
 		self.assertIn(sales_order.name, self.queued_invoices())
 		self.assertTrue(make_invoice(sales_order.name))
+
+	def test_a_flag_that_doesnt_touch_the_invoice_doesnt_hold_it(self):
+		self.conduit_tells_flags_apart()
+		sales_order = self.add_order()
+		self.order_placed_with("")
+		self.flag(sales_order.name, "The courier can't be given the phone number +48 000", finance=False)
+		# Its payment queues the job, and nobody marks the flag
+		check_payments.check_payments()
+		self.assert_booked(sales_order.name)
+		self.assertIn(sales_order.name, self.queued_invoices())
+		self.assertIsNone(get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)))
+		self.assertTrue(make_invoice(sales_order.name))
+
+	def test_only_an_open_finance_flag_holds_the_invoice(self):
+		self.conduit_tells_flags_apart()
+		flagged = frappe._dict(woocommerce_sync_issue="A flag")
+		for values, held in (
+			({}, False),
+			({invoices.FINANCE_ISSUE_FIELD: 0}, False),
+			({invoices.FINANCE_ISSUE_FIELD: 1}, True),
+			({invoices.FINANCE_ISSUE_FIELD: 1, "woocommerce_sync_issue_checked_on": now()}, False),
+		):
+			with self.subTest(values=values):
+				self.assertEqual(invoices.has_open_sync_issue(frappe._dict(flagged, **values)), held)
+
+	def test_without_a_conduit_that_tells_flags_apart_every_open_flag_holds_the_invoice(self):
+		# An older conduit, or one whose field a migrate hasn't made yet: never invoiced past a flag
+		flagged = frappe._dict(woocommerce_sync_issue="A flag", woocommerce_finance_issue=0)
+		meta = frappe.get_meta("Sales Order")
+		for function, field in ((None, True), (lambda doc: False, False)):
+			with (
+				self.subTest(function=function, field=field),
+				patch.object(invoices, "has_open_finance_issue", new=function),
+				patch.object(type(meta), "has_field", return_value=field),
+			):
+				self.assertFalse(invoices.conduit_tells_flags_apart())
+				self.assertTrue(invoices.has_open_sync_issue(flagged))
+				self.assertFalse(
+					invoices.has_open_sync_issue(
+						frappe._dict(flagged, woocommerce_sync_issue_checked_on=now())
+					)
+				)
+				self.assertFalse(invoices.has_open_sync_issue(frappe._dict()))
 
 	def test_the_buyer_is_compared_once_per_attempt(self):
 		sales_order = self.add_order()
