@@ -626,9 +626,15 @@ class TestCancelledOrder(CheckCase):
 
 def is_counted(card: str, confirmation: str) -> bool:
 	"""
-	Whether a Number Card of Payment Confirmations counts the one given
+	Whether a Number Card of Payment Confirmations counts the one given: a Custom one by the list it opens, a
+	Document Type one by its filters
 	"""
-	filters = json.loads(frappe.db.get_value("Number Card", card, "filters_json"))
+	card = frappe.get_doc("Number Card", card)
+	if card.type == "Custom":
+		route_options = frappe.get_attr(card.method)()["route_options"]
+		filters = [["Payment Confirmation", field, *value] for field, value in route_options.items()]
+	else:
+		filters = json.loads(card.filters_json)
 	return bool(frappe.get_all("Payment Confirmation", filters=[*filters, ["name", "=", confirmation]]))
 
 

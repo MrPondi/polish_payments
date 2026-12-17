@@ -26,8 +26,10 @@
   "issue_section",
   "issue",
   "issue_checked_on",
+  "refund_checked_on",
   "column_break_issue",
   "issue_message",
+  "refund_message",
   "message_section",
   "message",
   "details"
@@ -165,11 +167,11 @@
    "fieldname": "issue",
    "fieldtype": "Select",
    "label": "Issue",
-   "options": "\nTotal Rose\nRefunded\nRequest Failed",
+   "options": "\nTotal Rose\nRefunded\nRefunded and Total Rose\nRequest Failed",
    "in_standard_filter": 1,
    "read_only": 1,
    "no_copy": 1,
-   "description": "For a person to settle. Total Rose and Refunded: found by the daily sweep after the payment was booked, and the app does nothing about them. Request Failed: the processor refused to answer about the order, or answered oddly, so the hourly check doesn't ask about it again until this is marked dealt with."
+   "description": "For a person to settle. Total Rose and Refunded: found by the daily sweep after the payment was booked, and the app does nothing about them; Refunded and Total Rose: both at once, which is listed with the payments to review too. Request Failed: the processor refused to answer about the order, or answered oddly, so the hourly check doesn't ask about it again until this is marked dealt with."
   },
   {
    "fieldname": "issue_checked_on",
@@ -177,6 +179,14 @@
    "label": "Issue Marked Dealt With On",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "refund_checked_on",
+   "fieldtype": "Datetime",
+   "label": "Refund Dealt With On",
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "When a person marked the refund dealt with: only a new refund opens it again, while a total that rose since is flagged again."
   },
   {
    "fieldname": "column_break_issue",
@@ -188,6 +198,15 @@
    "label": "Issue Message",
    "read_only": 1,
    "no_copy": 1
+  },
+  {
+   "fieldname": "refund_message",
+   "fieldtype": "Small Text",
+   "label": "Refund Message",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1,
+   "description": "What the refund's flag says, kept apart from the risen total's, from which the issue's message is made."
   },
   {
    "fieldname": "message_section",
@@ -212,7 +231,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-16 18:00:00.000000",
+ "modified": "2026-12-16 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Payment Confirmation",

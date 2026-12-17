@@ -22,7 +22,7 @@ class PaymentConfirmation(Document):
 		details: DF.Code | None
 		external_id: DF.Data | None
 		fee: DF.Currency
-		issue: DF.Literal["", "Total Rose", "Refunded", "Request Failed"]
+		issue: DF.Literal["", "Total Rose", "Refunded", "Refunded and Total Rose", "Request Failed"]
 		issue_checked_on: DF.Datetime | None
 		issue_message: DF.SmallText | None
 		last_checked: DF.Datetime | None
@@ -31,6 +31,8 @@ class PaymentConfirmation(Document):
 		payment_entry: DF.Link | None
 		processor: DF.Literal["Przelewy24"]
 		processor_status: DF.Data | None
+		refund_checked_on: DF.Datetime | None
+		refund_message: DF.SmallText | None
 		sales_order: DF.Link
 		status: DF.Literal["Waiting", "Booked", "Paid by Hand", "Refused", "Needs Review", "Order Cancelled"]
 		woocommerce_id: DF.Data | None
@@ -70,11 +72,16 @@ def mark_issue_checked(name: str) -> None:
 	refused): it leaves the lists of what waits for a person, and an order whose request failed is asked about
 	again by the hourly check. Only a new issue puts it back.
 	"""
+	from polish_payments.tasks.sweep import REFUND_ISSUES
+
 	doc = frappe.get_doc("Payment Confirmation", name)
 	doc.check_permission("read")
 	frappe.has_permission("Payment Entry", "create", throw=True)
 	if not doc.issue:
 		frappe.throw(_("Payment Confirmation {0} has no issue").format(name))
 	doc.issue_checked_on = now_datetime()
+	# The refund stays dealt with, whatever a risen total beside it does, until a new one
+	if doc.issue in REFUND_ISSUES and not doc.refund_checked_on:
+		doc.refund_checked_on = doc.issue_checked_on
 	doc.flags.ignore_permissions = True
 	doc.save()

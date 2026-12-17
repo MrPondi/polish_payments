@@ -64,6 +64,8 @@ class TestWorkspace(IntegrationTestCase):
 class TestPaymentCards(IntegrationTestCase):
 	def count(self, card_name) -> int:
 		card = frappe.get_doc("Number Card", card_name)
+		if card.type == "Custom":
+			return int(frappe.get_attr(card.method)()["value"])
 		return int(get_result(card.as_dict(), card.filters_json))
 
 	def add_confirmation(self, status, fee=0):
@@ -104,3 +106,62 @@ class TestPaymentCards(IntegrationTestCase):
 			self.assertAlmostEqual(after - before, 229.75)
 		finally:
 			frappe.db.rollback(save_point="payment_cards")
+
+
+class TestCardsForStaff(IntegrationTestCase):
+	"""
+	A user who isn't a System Manager sees a Number Card only when they can read its doctype (Frappe's
+	`number_card.has_permission`), and the workspace leaves the others out: a Custom card names the doctype its
+	method needs
+	"""
+
+	PAYMENT_CARDS = (
+		"Payments to Review",
+		"Refused Payments",
+		"Processor Fees",
+		"Paid Orders Not Invoiced",
+		"Totals Risen After Payment",
+		"Refunds After Booking",
+	)
+
+	def make_user(self, *roles) -> str:
+		email = f"_test_cards_{frappe.generate_hash(length=6)}@example.com"
+		user = frappe.get_doc(
+			{"doctype": "User", "email": email, "first_name": "Cards", "send_welcome_email": 0}
+		)
+		user.flags.no_welcome_mail = True
+		user.insert(ignore_permissions=True)
+		user.add_roles(*roles)
+		return email
+
+	def setUp(self):
+		frappe.db.savepoint("cards_for_staff")
+		self.addCleanup(frappe.db.rollback, save_point="cards_for_staff")
+		self.addCleanup(frappe.set_user, "Administrator")
+
+	def get_cards(self) -> set[str]:
+		from frappe.desk.desktop import Workspace
+
+		workspace = Workspace({"name": WORKSPACE, "title": WORKSPACE, "public": 1})
+		return {row.number_card_name for row in workspace.get_number_cards()}
+
+	def test_accounts_staff_see_and_count_the_payment_cards(self):
+		frappe.set_user(self.make_user("Accounts User"))
+		cards = self.get_cards()
+		for name in self.PAYMENT_CARDS:
+			with self.subTest(card=name):
+				self.assertIn(name, cards)
+				card = frappe.get_doc("Number Card", name)
+				if card.type == "Custom":
+					self.assertIn("value", frappe.get_attr(card.method)())
+		# Proformas are the Sales staff's
+		self.assertNotIn("Unpaid Bank Transfers", cards)
+
+	def test_sales_staff_see_the_unpaid_bank_transfers(self):
+		frappe.set_user(self.make_user("Sales User"))
+		cards = self.get_cards()
+		self.assertIn("Unpaid Bank Transfers", cards)
+		self.assertIn(
+			"value", frappe.get_attr(frappe.db.get_value("Number Card", "Unpaid Bank Transfers", "method"))()
+		)
+		self.assertFalse(cards & set(self.PAYMENT_CARDS))

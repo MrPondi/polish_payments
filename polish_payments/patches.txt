@@ -7,3 +7,4 @@
 polish_payments.patches.set_payment_confirmation_fees
 polish_payments.patches.rename_receipt_switch
 polish_payments.patches.close_confirmations_of_cancelled_orders
+polish_payments.patches.keep_refund_flags_apart
