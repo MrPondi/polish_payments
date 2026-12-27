@@ -32,6 +32,7 @@ class PolishPaymentsSettings(Document):
 		make_proformas: DF.Check
 		payment_method_map: DF.Table[PolishPaymentsMethod]
 		print_receipts_before_invoices: DF.Check
+		gus_api_key: DF.Password | None
 	# end: auto-generated types
 
 	def validate(self):

@@ -33,6 +33,9 @@ jinja = {
 	"methods": ["polish_payments.proforma_print.get_proforma_details"],
 }
 
+# Who a Polish NIP belongs to, which conduit asks when a Customer becomes a company or a company orders
+woocommerce_company_registry = ["polish_payments.company_registry.look_up"]
+
 doc_events = {
 	"Sales Order": {
 		# A bank transfer order's proforma, made by a job after commit
