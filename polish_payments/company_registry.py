@@ -113,7 +113,7 @@ def ask_gus(nip: str, key: str) -> dict:
 
 	# A sole trader has an entry per register of theirs: one still trading goes first
 	entry = sorted(entries, key=lambda row: bool(row.get("DataZakonczeniaDzialalnosci")))[0]
-	number = "/".join(filter(None, (entry.get("NrNieruchomosci"), entry.get("NrLokalu"))))
+	number = "/".join(part for part in (entry.get("NrNieruchomosci"), entry.get("NrLokalu")) if part)
 	# A village without streets is addressed by its name
 	street = entry.get("Ulica") or entry.get("Miejscowosc")
 	voivodeship = cstr(entry.get("Wojewodztwo")).capitalize()
@@ -121,7 +121,7 @@ def ask_gus(nip: str, key: str) -> dict:
 		"status": FOUND,
 		"source": "GUS",
 		"name": entry.get("Nazwa"),
-		"address_line1": " ".join(filter(None, (street, number))),
+		"address_line1": " ".join(part for part in (street, number) if part),
 		"pincode": entry.get("KodPocztowy"),
 		"city": entry.get("Miejscowosc"),
 		"territory": voivodeship if voivodeship in VOIVODESHIPS else "",
