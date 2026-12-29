@@ -49,12 +49,11 @@ def save_sandbox_settings() -> None:
 	Przelewy24 Settings with the sandbox's credentials, enabled, in the test's transaction: saving asks the
 	sandbox whether it takes them
 	"""
-	merchant_id, pos_id, report_key = sandbox_credentials()
+	_merchant_id, pos_id, report_key = sandbox_credentials()
 	settings = frappe.get_doc(SETTINGS)
 	settings.update(
 		{
 			"enabled": 1,
-			"merchant_id": merchant_id,
 			"pos_id": pos_id,
 			"report_key": report_key,
 			"log_all_requests": 0,

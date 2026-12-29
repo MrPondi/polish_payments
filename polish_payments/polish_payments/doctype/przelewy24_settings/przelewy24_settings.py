@@ -22,7 +22,6 @@ class Przelewy24Settings(Document):
 
 		enabled: DF.Check
 		log_all_requests: DF.Check
-		merchant_id: DF.Data | None
 		mode_of_payment: DF.Link | None
 		pos_id: DF.Data | None
 		report_key: DF.Password | None
