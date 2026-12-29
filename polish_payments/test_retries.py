@@ -1,14 +1,13 @@
-from datetime import UTC, datetime, timedelta
-from email.utils import format_datetime
 from time import monotonic
 from unittest.mock import patch
 
 import frappe
 import httpx
 from frappe.tests import IntegrationTestCase
+from woocommerce_conduit.woocommerce.woocommerce_api import MAX_RETRIES, RETRY_TIME_LIMIT
 
 from polish_payments.przelewy24.test_client import ssl_error
-from polish_payments.retries import MAX_RETRIES, RETRY_TIME_LIMIT, get_retry_delay, parse_retry_after
+from polish_payments.retries import get_retry_delay
 
 
 def answer(status_code: int, retry_after: str | None = None) -> httpx.Response:
@@ -40,12 +39,10 @@ class TestRetryDelay(IntegrationTestCase):
 		with patch.object(frappe, "request", True):
 			self.assertIsNone(self.delay(response=answer(429, "30")))
 
-	def test_a_post_is_sent_again_only_when_turned_away_or_idempotent(self):
+	def test_a_post_is_sent_again_only_when_turned_away(self):
 		self.assertIsNotNone(self.delay("POST", response=answer(429)))
 		self.assertIsNone(self.delay("POST", response=answer(503)))
 		self.assertIsNone(self.delay("POST", error=httpx.ConnectError("down")))
-		self.assertIsNotNone(self.delay("POST", response=answer(503), idempotent=True))
-		self.assertIsNotNone(self.delay("POST", error=httpx.ConnectError("down"), idempotent=True))
 
 	def test_a_dropped_connection_is_made_again(self):
 		for error in (
@@ -71,17 +68,3 @@ class TestRetryDelay(IntegrationTestCase):
 		):
 			with self.subTest(error=type(error).__name__):
 				self.assertIsNone(self.delay(error=error))
-
-
-class TestParseRetryAfter(IntegrationTestCase):
-	def test_seconds_or_a_date(self):
-		self.assertEqual(parse_retry_after("120"), 120)
-		self.assertEqual(parse_retry_after(" 5 "), 5)
-		in_a_minute = format_datetime(datetime.now(UTC) + timedelta(minutes=1), usegmt=True)
-		self.assertTrue(55 <= parse_retry_after(in_a_minute) <= 61)
-		self.assertEqual(parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT"), 0)
-
-	def test_anything_else_is_none(self):
-		for value in (None, "", "soon", "-5", "1.5"):
-			with self.subTest(value=value):
-				self.assertIsNone(parse_retry_after(value))

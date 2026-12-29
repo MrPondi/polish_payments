@@ -7,7 +7,6 @@ from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
-from polish_payments import live
 from polish_payments.booking import ImportedOrders, is_imported
 from polish_payments.install import set_up
 from polish_payments.payment_methods import PRZELEWY24, SETTINGS
@@ -742,26 +741,6 @@ class TestIntegrationsOff(CheckCase):
 				self.assertRaisesRegex(frappe.ValidationError, "integrations_live", call)
 		self.client.get_transaction_by_session_id.assert_not_called()
 		check_payments.frappe.enqueue.assert_not_called()
-
-	def test_it_is_off_unless_the_sites_own_config_turns_it_on(self):
-		cases = [
-			*((value, True) for value in (1, True, "1", "true", "TRUE", " Yes ", "on")),
-			*((value, False) for value in (None, 0, 2, False, "", "0", "false", "no", "off", "live", [1])),
-		]
-		for value, expected in cases:
-			with self.subTest(value=value), patch.object(live, "read_setting", return_value=value):
-				self.assertEqual(live.integrations_live(), expected)
-
-	def test_it_is_read_from_the_sites_own_config_not_the_benchs(self):
-		with (
-			patch.object(live, "read_setting", read_setting),
-			patch.dict(frappe.conf, {live.CONFIG_KEY: 1}),
-			patch.object(frappe, "get_file_json", return_value={}) as read,
-		):
-			self.assertFalse(live.integrations_live())
-			read.return_value = {live.CONFIG_KEY: "on"}
-			self.assertTrue(live.integrations_live())
-		self.assertEqual(read.call_args.args[0], frappe.get_site_path("site_config.json"))
 
 	def test_a_skip_is_logged_once_a_run(self):
 		self.add_order()

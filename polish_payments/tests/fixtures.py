@@ -5,8 +5,13 @@ Nothing is committed, so the dev site keeps none of it. It needs a site whose se
 groups, UOMs, Price Lists), as the dev site's is and CI's (woocommerce_conduit's `setup_site`).
 """
 
+from unittest.mock import patch
+
 import frappe
 from frappe.utils import add_days, getdate, today
+from woocommerce_conduit import integrations
+
+from polish_payments.payment_methods import GATEWAY_ID_FIELD
 
 COMPANY = "_Test Polish Payments"
 ABBR = "_TPP"
@@ -153,11 +158,7 @@ def set_integrations_live(test, live: bool = True) -> None:
 	sweep ask the processors (mocked) only while it is on, and the shared live workflow turns it on for every
 	test
 	"""
-	from unittest.mock import patch
-
-	from polish_payments import live as switch
-
-	patcher = patch.object(switch, "read_setting", return_value=1 if live else None)
+	patcher = patch.object(integrations, "get_switch_value", return_value=1 if live else None)
 	patcher.start()
 	test.addCleanup(patcher.stop)
 
