@@ -1,13 +1,14 @@
 import click
 import frappe
+from frappe.core.doctype.system_settings.system_settings import clear_system_settings_cache
 from frappe.custom.doctype.property_setter.property_setter import make_property_setter
-from woocommerce_conduit.tasks.taxes import get_vat_rows
 from woocommerce_conduit.integrations import SETTING, integrations_live
+from woocommerce_conduit.tasks.taxes import get_vat_rows
 
 from polish_payments.company_registry import make_territories
 from polish_payments.custom_fields import make_custom_fields
 from polish_payments.payment_methods import SETTINGS, make_clearing_accounts, make_modes_of_payment
-from polish_payments.processors import PROCESSORS
+from polish_payments.processors import PROCESSORS, get_enabled_processors
 from polish_payments.proforma_print import PRINT_FORMAT
 
 # The defaults every new Sales Invoice takes: the advances of its Sales Orders, and only the part of each that
@@ -57,12 +58,11 @@ def warn_if_off() -> None:
 def set_up() -> None:
 	"""
 	What the app needs, made when missing and never changed once a person has set it: its custom fields (set
-	again as custom_fields.py says), the Modes of Payment,
-	the settings' defaults (which preset each settings page's Mode of Payment to the one made), the processors'
-	clearing accounts, and ERPNext's Proforma Invoice. Then what the shop's invoices need, set again on every
-	migrate, as the app depends on it: totals in grosze, VAT included in the shop's prices, and invoices that
-	take their orders' advances. And amounts written as Polish documents write them, unless a person chose
-	another format.
+	again as custom_fields.py says), the Modes of Payment, the settings' defaults (which preset each settings
+	page's Mode of Payment to the one made), the processors' clearing accounts, and ERPNext's Proforma Invoice.
+	Then what the shop's invoices need, set again on every migrate, as the app depends on it: totals in grosze,
+	VAT included in the shop's prices, and invoices that take their orders' advances. And amounts written as Polish
+	documents write them, unless a person chose another format, and a Territory for each voivodeship.
 	"""
 	make_custom_fields()
 	make_modes_of_payment()
@@ -188,8 +188,6 @@ def format_polish_amounts() -> None:
 	the server use, and the currency PLN's, which the desk uses. Only where Frappe's is still set, so a person's
 	choice stays.
 	"""
-	from frappe.core.doctype.system_settings.system_settings import clear_system_settings_cache
-
 	if (
 		frappe.db.get_single_value("System Settings", "country") == "Poland"
 		and frappe.db.get_single_value("System Settings", "number_format") == FRAPPES_POLISH_NUMBER_FORMAT
