@@ -13,6 +13,8 @@ from datetime import datetime
 
 import frappe
 
+from polish_payments.payment_methods import PRZELEWY24
+
 # What a processor says about an order, and so the status of its Payment Confirmation
 PAID = "Paid"
 WAITING = "Waiting"
@@ -74,11 +76,7 @@ class Processor:
 class CheckResult:
 	"""
 	What a processor said about an order: PAID (with the amount, its currency, when it was paid and the
-	transaction's id), WAITING, REFUSED or NEEDS_REVIEW, with its own status and a message for a person, and
-	what the processor kept of the payment (its fee, in the payment's currency), when it says, and whether it
-	says the payment was given back to the customer (`refunded`), which the daily sweep flags on a payment booked,
-	whether it refused the request about the order, or answered it oddly (`request_failed`), and whether it gave
-	an answer its API documents (`answered`)
+	transaction's id), WAITING, REFUSED or NEEDS_REVIEW, with its own status and a message for a person
 	"""
 
 	status: str
@@ -88,7 +86,9 @@ class CheckResult:
 	amount: float | None = None
 	currency: str | None = None
 	paid_at: datetime | None = None
+	# What the processor kept of the payment, in its currency
 	fee: float | None = None
+	# The payment was given back to the customer, which the daily sweep flags on a payment booked
 	refunded: bool = False
 	# The processor refused the request about the order, or answered it oddly (UnexpectedAnswer)
 	request_failed: bool = False
@@ -102,17 +102,13 @@ PROCESSORS: tuple[Processor, ...] = (
 	Processor(
 		name="Przelewy24",
 		settings_doctype="Przelewy24 Settings",
-		default_mode_of_payment="Przelewy24",
+		default_mode_of_payment=PRZELEWY24,
 		account_name="Przelewy24",
 		check_method="polish_payments.przelewy24.check.check",
 		meta_keys=("_p24_order_session_id", "_p24_order_id"),
 		gateways=("przelewy24",),
 	),
 )
-
-
-def get_processor(name: str) -> Processor:
-	return next(processor for processor in PROCESSORS if processor.name == name)
 
 
 def get_enabled_processors() -> dict[str, Processor]:

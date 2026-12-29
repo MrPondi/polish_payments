@@ -20,22 +20,12 @@ PRZELEWY24 = "Przelewy24"
 GATEWAY_ID_FIELD = "woocommerce_payment_method_id"
 
 
-def has_stored_gateways() -> bool:
+def get_gateway(sales_order) -> tuple[str, str]:
 	"""
-	Whether conduit keeps the gateway id on the Sales Order: an older conduit doesn't
+	The gateway a Sales Order (a document, or a row with both fields) was placed with, as the Payment Method Map
+	names it: (WooCommerce Server, gateway id), the id empty for an order placed without one
 	"""
-	return frappe.get_meta("Sales Order").has_field(GATEWAY_ID_FIELD)
-
-
-def get_stored_gateway(sales_order) -> str | None:
-	"""
-	The gateway id conduit keeps on a Sales Order (a document or a row that has the field), or None when it
-	keeps none: an older conduit, an order not pulled since, or one placed without a gateway. The shop is read
-	for it then.
-	"""
-	if not has_stored_gateways():
-		return None
-	return cstr(sales_order.get(GATEWAY_ID_FIELD)).strip() or None
+	return sales_order.woocommerce_server, cstr(sales_order.get(GATEWAY_ID_FIELD)).strip()
 
 
 def get_payment_method_map() -> dict[tuple[str, str], str]:
@@ -52,13 +42,6 @@ def get_payment_method_map() -> dict[tuple[str, str], str]:
 		for row in rows
 		if row.mode_of_payment
 	}
-
-
-def get_mode_of_payment(woocommerce_server: str, payment_method: str | None) -> str | None:
-	"""
-	The Mode of Payment an order of this shop paid with this gateway maps to, if any
-	"""
-	return get_payment_method_map().get((woocommerce_server, cstr(payment_method).strip()))
 
 
 def get_bank_transfer_mode_of_payment() -> str | None:
@@ -129,7 +112,7 @@ def get_shop_companies() -> list[str]:
 	)
 
 
-def make_clearing_accounts(companies: list[str] | None = None) -> None:
+def make_clearing_accounts() -> None:
 	"""
 	For each company of a WooCommerce Server and each processor, its clearing account, when its Mode of Payment
 	has no account for the company: an Account of type Bank named after the processor, in the company's
@@ -138,11 +121,12 @@ def make_clearing_accounts(companies: list[str] | None = None) -> None:
 	"""
 	from polish_payments.processors import PROCESSORS
 
+	companies = get_shop_companies()
 	for processor in PROCESSORS:
 		mode_of_payment = processor.get_mode_of_payment()
 		if not mode_of_payment or not frappe.db.exists("Mode of Payment", mode_of_payment):
 			continue
-		for company in companies if companies is not None else get_shop_companies():
+		for company in companies:
 			make_clearing_account(processor.account_name, mode_of_payment, company)
 
 

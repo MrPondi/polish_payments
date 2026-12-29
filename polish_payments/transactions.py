@@ -1,5 +1,6 @@
 """
-Savepoints that undo an attempt whole: its writes, and what it queued to happen once the transaction commits.
+The transactions of the app's jobs: each order is settled for good, committed or rolled back, before the next,
+and a savepoint undoes an attempt whole: its writes, and what it queued to happen once the transaction commits.
 
 Rolling back to a savepoint undoes only the database's writes. What the attempt queued for the commit stays
 queued: the jobs enqueued with `enqueue_after_commit` (a Sales Invoice's `on_submit` may queue its sending to
@@ -13,6 +14,18 @@ what a savepoint can't undo.
 from contextlib import contextmanager
 
 import frappe
+
+
+def commit() -> None:
+	"""
+	Keep what was done for an order for good, before its lock (`booking.order_lock`) is let go: a pull of conduit's
+	waiting for the lock then sees it
+	"""
+	frappe.db.commit()  # nosemgrep: frappe-manual-commit
+
+
+def rollback() -> None:
+	frappe.db.rollback()
 
 
 @contextmanager

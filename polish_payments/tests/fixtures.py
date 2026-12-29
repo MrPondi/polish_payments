@@ -59,7 +59,7 @@ def make_fiscal_year(date) -> None:
 	).insert()
 
 
-def make_server(**values) -> str:
+def make_server() -> str:
 	"""
 	A shop of the company, written as a row: its form would ask the shop
 	"""
@@ -73,7 +73,6 @@ def make_server(**values) -> str:
 				"company": COMPANY,
 				"enabled": 1,
 				"pause_order_sync": 1,
-				**values,
 			}
 		).db_insert()
 	return SERVER
@@ -117,11 +116,13 @@ def make_sales_order(
 	woocommerce_id: str | int | None = 7001,
 	transaction_date=None,
 	submit: bool = True,
+	payment_method: str = "przelewy24",
 	**values,
 ):
 	"""
-	A Sales Order of the shop's order `woocommerce_id`, submitted. Its WooCommerce fields are written as
-	conduit's pull writes them, after the submit, so no hook of conduit's takes it for a synced order.
+	A Sales Order of the shop's order `woocommerce_id`, placed with the gateway `payment_method` and without a
+	NIP, submitted. Its WooCommerce fields are written after the submit, so no hook of conduit's takes it for a
+	synced order.
 	"""
 	make_server()
 	transaction_date = transaction_date or today()
@@ -146,7 +147,11 @@ def make_sales_order(
 	if submit:
 		sales_order.submit()
 	if woocommerce_id is not None:
-		woocommerce = {"woocommerce_server": SERVER, "woocommerce_id": str(woocommerce_id)}
+		woocommerce = {
+			"woocommerce_server": SERVER,
+			"woocommerce_id": str(woocommerce_id),
+			GATEWAY_ID_FIELD: payment_method,
+		}
 		frappe.db.set_value("Sales Order", sales_order.name, woocommerce, update_modified=False)
 		sales_order.update(woocommerce)
 	return sales_order
@@ -163,7 +168,7 @@ def set_integrations_live(test, live: bool = True) -> None:
 	test.addCleanup(patcher.stop)
 
 
-def make_import_log(sales_order, result: str = "Needs Review", woocommerce_id=None) -> str:
+def make_import_log(sales_order, result: str = "Needs Review") -> str:
 	"""
 	A WooCommerce Order Import of the shop that made the Sales Order, and its log's row of the order, written as
 	rows: the import's job makes them
@@ -182,7 +187,7 @@ def make_import_log(sales_order, result: str = "Needs Review", woocommerce_id=No
 			"name": frappe.generate_hash(length=10),
 			"order_import": order_import.name,
 			"result": result,
-			"woocommerce_id": str(woocommerce_id or sales_order.woocommerce_id),
+			"woocommerce_id": sales_order.woocommerce_id,
 			"sales_order": sales_order.name if result in ("Paid", "Needs Review") else None,
 		}
 	)

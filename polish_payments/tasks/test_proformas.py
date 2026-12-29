@@ -4,7 +4,6 @@ from unittest.mock import patch
 import frappe
 from erpnext.controllers.accounts_controller import update_child_qty_rate
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import ProformaInvoice
-from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, add_to_date, now_datetime, today
 
@@ -12,14 +11,12 @@ from polish_payments.booking import book_advance_payment
 from polish_payments.install import set_up
 from polish_payments.payment_methods import (
 	BANK_TRANSFER,
-	GATEWAY_ID_FIELD,
 	PRZELEWY24,
 	SETTINGS,
 	get_bank_group,
-	has_stored_gateways,
 )
 from polish_payments.proforma_print import PRINT_FORMAT, fmt, format_iban, get_proforma_details
-from polish_payments.tasks import check_payments, proformas
+from polish_payments.tasks import proformas
 from polish_payments.tests.fixtures import (
 	COMPANY,
 	CONTACT_EMAIL,
@@ -28,7 +25,6 @@ from polish_payments.tests.fixtures import (
 	make_import_log,
 	make_sales_order,
 	make_server,
-	set_integrations_live,
 )
 
 ORDER_DATE = add_days(today(), -1)
@@ -60,16 +56,6 @@ class ProformaCase(IntegrationTestCase):
 		settings.email_customers = 0
 		settings.save()
 
-		# The shop's orders by id, read through conduit, from a site that may read the shop
-		set_integrations_live(self)
-		self.wc_orders = {}
-		self.patch(
-			check_payments,
-			"load_orders",
-			side_effect=lambda server, ids, meta_keys: {
-				str(i): self.wc_orders[str(i)] for i in ids if str(i) in self.wc_orders
-			},
-		)
 		# No PDF is rendered (wkhtmltopdf reaches for the site's host) and no file is written, nothing is
 		# emailed or enqueued, and no Error Log outlives the rollback
 		self.patch(ProformaInvoice, "generate_and_attach_pdf")
@@ -86,9 +72,12 @@ class ProformaCase(IntegrationTestCase):
 		return mock
 
 	def add_order(self, woocommerce_id=7101, payment_method="bacs", **values):
-		sales_order = make_sales_order(woocommerce_id=woocommerce_id, transaction_date=ORDER_DATE, **values)
-		self.wc_orders[str(woocommerce_id)] = _dict(payment_method=payment_method)
-		return sales_order
+		return make_sales_order(
+			woocommerce_id=woocommerce_id,
+			transaction_date=ORDER_DATE,
+			payment_method=payment_method,
+			**values,
+		)
 
 	def get_proformas(self, sales_order):
 		return frappe.get_all(
@@ -109,6 +98,10 @@ class TestEnqueueProforma(ProformaCase):
 
 	def test_not_for_an_order_of_no_shop(self):
 		proformas.enqueue_proforma(make_sales_order(woocommerce_id=None, transaction_date=ORDER_DATE))
+		self.enqueue.assert_not_called()
+
+	def test_not_for_another_gateway(self):
+		proformas.enqueue_proforma(self.add_order(payment_method="przelewy24"))
 		self.enqueue.assert_not_called()
 
 	def test_not_while_proformas_are_off(self):
@@ -133,37 +126,6 @@ class TestEnqueueProforma(ProformaCase):
 		settings.save()
 		proformas.enqueue_proforma(self.add_order())
 		self.enqueue.assert_not_called()
-
-
-class TestStoredGateway(ProformaCase):
-	"""
-	The gateway id conduit keeps on the Sales Order, which spares reading the shop
-	"""
-
-	def setUp(self):
-		super().setUp()
-		if not has_stored_gateways():
-			self.skipTest("this conduit keeps no gateway id on the Sales Order")
-
-	def add_stored_order(self, gateway, woocommerce_id=7101):
-		sales_order = make_sales_order(woocommerce_id=woocommerce_id, transaction_date=ORDER_DATE)
-		sales_order.db_set(GATEWAY_ID_FIELD, gateway)
-		return sales_order
-
-	def test_a_bank_transfer_gets_its_proforma_without_reading_the_shop(self):
-		sales_order = self.add_stored_order("bacs")
-		proformas.enqueue_proforma(sales_order)
-		self.enqueue.assert_called_once()
-		# The shop doesn't list it, and isn't asked
-		self.assertTrue(proformas.make_proforma(sales_order.name))
-		check_payments.load_orders.assert_not_called()
-
-	def test_another_gateway_is_not_enqueued(self):
-		sales_order = self.add_stored_order("przelewy24")
-		proformas.enqueue_proforma(sales_order)
-		self.enqueue.assert_not_called()
-		self.assertIsNone(proformas.make_proforma(sales_order.name))
-		check_payments.load_orders.assert_not_called()
 
 
 class TestMakeProforma(ProformaCase):
@@ -192,11 +154,6 @@ class TestMakeProforma(ProformaCase):
 		self.assertIsNone(proformas.make_proforma(sales_order.name))
 		self.assertFalse(self.get_proformas(sales_order.name))
 
-	def test_not_for_an_order_the_shop_no_longer_lists(self):
-		sales_order = self.add_order()
-		del self.wc_orders[sales_order.woocommerce_id]
-		self.assertIsNone(proformas.make_proforma(sales_order.name))
-
 	def test_a_job_whose_sales_order_is_gone_or_cancelled_does_nothing(self):
 		# Queued after commit, it may run after its Sales Order was cancelled or deleted, or after the attempt
 		# that queued it was rolled back
@@ -208,13 +165,6 @@ class TestMakeProforma(ProformaCase):
 				self.assertIsNone(proformas.remake_proforma(name))
 		self.assertFalse(self.get_proformas(cancelled.name))
 		frappe.log_error.assert_not_called()
-
-	def test_the_shop_is_not_read_while_integrations_are_off(self):
-		set_integrations_live(self, False)
-		sales_order = self.add_order()
-		self.assertIsNone(proformas.make_proforma(sales_order.name))
-		check_payments.load_orders.assert_not_called()
-		self.assertFalse(self.get_proformas(sales_order.name))
 
 	def test_not_for_a_paid_or_closed_order(self):
 		paid = self.add_order(woocommerce_id=7102)
@@ -429,28 +379,18 @@ class TestMissingProformas(ProformaCase):
 	The daily sweep's retry of the proformas whose job failed or never ran
 	"""
 
-	def setUp(self):
-		super().setUp()
-		if not has_stored_gateways():
-			self.skipTest("this conduit keeps no gateway id on the Sales Order")
-
-	def add_stored_order(self, woocommerce_id, gateway="bacs", transaction_date=ORDER_DATE):
-		sales_order = make_sales_order(woocommerce_id=woocommerce_id, transaction_date=transaction_date)
-		sales_order.db_set(GATEWAY_ID_FIELD, gateway)
-		return sales_order
-
 	def test_only_unpaid_open_bank_transfers_without_a_proforma_are_queued_again(self):
-		missing = self.add_stored_order(7201)
-		self.add_stored_order(7202, gateway="przelewy24")
-		held = self.add_stored_order(7203)
+		missing = self.add_order(7201)
+		self.add_order(7202, payment_method="przelewy24")
+		held = self.add_order(7203)
 		held.update_status("On Hold")
-		with_proforma = self.add_stored_order(7204)
+		with_proforma = self.add_order(7204)
 		proformas.make_proforma(with_proforma.name)
-		paid = self.add_stored_order(7205)
+		paid = self.add_order(7205)
 		frappe.db.set_value("Sales Order", paid.name, "advance_paid", paid.grand_total)
-		make_import_log(self.add_stored_order(7206))
+		make_import_log(self.add_order(7206))
 		# Made more than RETRY_PROFORMAS_FOR_DAYS ago, though dated within lookback_days: not mailed now
-		old = self.add_stored_order(7207)
+		old = self.add_order(7207)
 		frappe.db.set_value(
 			"Sales Order",
 			old.name,
@@ -459,7 +399,7 @@ class TestMissingProformas(ProformaCase):
 			update_modified=False,
 		)
 		# A proforma a person cancelled is theirs: none is made again
-		cancelled = self.add_stored_order(7208)
+		cancelled = self.add_order(7208)
 		frappe.get_doc("Proforma Invoice", proformas.make_proforma(cancelled.name)).cancel()
 		self.assertEqual(proformas.get_orders_without_proforma(), [missing.name])
 
@@ -478,12 +418,12 @@ class TestMissingProformas(ProformaCase):
 		self.assertEqual(proformas.get_orders_without_proforma(), [])
 
 	def test_none_while_proformas_are_off(self):
-		self.add_stored_order(7201)
+		self.add_order(7201)
 		frappe.db.set_single_value(SETTINGS, "make_proformas", 0)
 		self.assertEqual(proformas.get_orders_without_proforma(), [])
 
 	def test_one_still_without_a_day_on_is_on_the_card(self):
-		sales_order = self.add_stored_order(7201)
+		sales_order = self.add_order(7201)
 		self.assertEqual(proformas.get_unpaid_bank_transfers_card()["value"], 0)
 		frappe.db.set_value(
 			"Sales Order", sales_order.name, "creation", add_days(today(), -2), update_modified=False

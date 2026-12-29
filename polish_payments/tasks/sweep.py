@@ -1,12 +1,12 @@
 """
-The daily sweep of what got stuck after a payment, and the lists of what waits for a person. The owner chose
-(2026-12-15) to retry what the app can and list the rest:
+The daily sweep of what got stuck after a payment, and the lists of what waits for a person. It retries what the
+app can and lists the rest (the owner's choice):
 
 - **Paid but not invoiced.** A Sales Order a booking of the app's paid in full, whose invoice job failed or
   never ran: invoiced again (`invoices.make_invoice`). One it still can't invoice stays listed; one that waits
   for its fiscal receipt, by design, doesn't.
-- **Needs Review, then booked by hand.** The hourly check leaves a paid order alone, so its confirmation stayed
-  Needs Review for good. Once submitted Payment Entries pay its Sales Order in full, the processor is asked
+- **Needs Review, then booked by hand.** The hourly check leaves a paid order alone, so its confirmation would
+  stay Needs Review for good. Once submitted Payment Entries pay its Sales Order in full, the processor is asked
   again and the confirmation becomes Paid by Hand, keeping what it says now. The app books nothing and
   invoices nothing for it: an order paid by hand is left to people. One paid in part stays Needs Review; one
   the sweep couldn't ask about (integrations off, the shop or the processor not answering) is asked again the
@@ -34,7 +34,6 @@ Asking the processors needs the site's `integrations_live` (`live.py`): without 
 call out, and logs that it skipped the rest.
 """
 
-import logging
 from collections import defaultdict
 
 import frappe
@@ -50,9 +49,14 @@ from polish_payments.booking import (
 	get_order_total,
 	order_lock,
 )
-from polish_payments.live import skip_unless_live
+from polish_payments.live import log_warning, skip_unless_live
 from polish_payments.payment_methods import SETTINGS
-from polish_payments.processors import ProcessorError, UnexpectedAnswer, get_enabled_processors
+from polish_payments.processors import (
+	NEEDS_REVIEW,
+	ProcessorError,
+	UnexpectedAnswer,
+	get_enabled_processors,
+)
 from polish_payments.tasks import check_payments, invoices, proformas
 from polish_payments.tasks.check_payments import (
 	BOOKED,
@@ -62,9 +66,9 @@ from polish_payments.tasks.check_payments import (
 	get_request_failed_result,
 	record_confirmation,
 )
+from polish_payments.transactions import commit, rollback
 
 CONFIRMATION = "Payment Confirmation"
-NEEDS_REVIEW = "Needs Review"
 # The issues the sweep flags on a confirmation, for a person
 TOTAL_ROSE = "Total Rose"
 REFUNDED = "Refunded"
@@ -85,8 +89,8 @@ def sweep() -> None:
 	"""
 	Scheduler (daily_long): flag the totals that rose, ask the processors about the confirmations a person may
 	have to look at, invoice again the orders paid and not invoiced, and queue again the proformas of the bank
-	transfer orders that have none. Each item is committed once done; one
-	that fails is rolled back and logged, without stopping the others.
+	transfer orders that have none. Each item is committed once done; one that fails is rolled back and logged,
+	without stopping the others.
 	"""
 	flag_risen_totals()
 	clear_stale_refunds()
@@ -95,15 +99,6 @@ def sweep() -> None:
 		recheck_confirmations()
 	retry_invoices()
 	proformas.enqueue_missing_proformas()
-
-
-def commit():
-	# Each item is settled for good once done, as the hourly check does
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit
-
-
-def rollback():
-	frappe.db.rollback()
 
 
 def run_each(items, work, describe) -> None:
@@ -279,7 +274,8 @@ def recheck_confirmations() -> None:
 		if not wc_order:
 			# Left as it is, and asked again tomorrow: a Needs Review one is listed meanwhile (UNSETTLED)
 			log_warning(
-				f"{row.name}: the shop's order of {row.sales_order} couldn't be read, so it wasn't asked"
+				f"Polish Payments' daily sweep: {row.name}: the shop's order of {row.sales_order} couldn't be read,"
+				" so it wasn't asked"
 			)
 			continue
 		try:
@@ -480,13 +476,6 @@ def flag_refund(confirmation: str, processor, result) -> None:
 	)
 
 
-def log_warning(message: str) -> None:
-	logger = frappe.logger("polish_payments", allow_site=True)
-	if logger.level > logging.WARNING:
-		logger.setLevel(logging.WARNING)
-	logger.warning(f"Polish Payments' daily sweep: {message}")
-
-
 # The flags
 
 
@@ -638,11 +627,10 @@ def get_stuck_payments() -> dict:
 	"""
 	What waits for a person after a payment, by state: `uninvoiced` (Sales Orders paid by the app and not
 	invoiced), `needs_review` (Payment Confirmations: Needs Review, and those flagged Refunded and Total Rose no
-	one marked dealt with), `paid_by_hand_unsettled` (those of them whose order a
-	person paid in full, which the sweep couldn't ask the processor about yet: integrations off, the shop or the
-	processor not answering), `total_rose` and `refunded` (Payment Confirmations whose flag, alone or both at
-	once, no one marked dealt with). Each has its `count`, the `names`, and the `route` and `route_options` of
-	the list that shows them.
+	one marked dealt with), `paid_by_hand_unsettled` (those of them whose order a person paid in full, which the
+	sweep couldn't ask the processor about yet: integrations off, the shop or the processor not answering),
+	`total_rose` and `refunded` (Payment Confirmations whose flag, alone or both at once, no one marked dealt
+	with). Each has its `count`, the `names`, and the `route` and `route_options` of the list that shows them.
 	"""
 	check_read_permissions()
 	return {state: get_state(state) for state in STATES}

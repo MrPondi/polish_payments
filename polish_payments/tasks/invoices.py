@@ -21,26 +21,14 @@ waits for a person, and none whose Customer's NIP isn't the one the order was pl
 import frappe
 from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 from frappe import _
-from frappe.utils import cstr, flt
+from frappe.utils import cstr, flt, strip_html
 from woocommerce_conduit.tasks.order_customer import normalise_tax_id
-from woocommerce_conduit.tasks.order_status import get_order_invoices
+from woocommerce_conduit.tasks.order_status import get_order_invoices, has_open_finance_issue
 from woocommerce_conduit.tasks.sync import without_item_price_writes
-
-try:
-	from woocommerce_conduit.tasks.order_status import has_open_finance_issue
-except ImportError:
-	# An older conduit, whose flags have no kind: every open flag holds the invoice (has_open_sync_issue)
-	has_open_finance_issue = None
 
 from polish_payments.booking import get_amount_owed, is_imported, is_submitted, order_lock
 from polish_payments.sales_invoice import is_consumer, print_receipts_before_invoices
-from polish_payments.transactions import savepoint
-
-# conduit's field of the NIP the shop's order was placed with, empty when it had none
-ORDER_TAX_ID_FIELD = "woocommerce_tax_id"
-
-# conduit's mark of a flag raised since a person last dealt with the flags that may make the invoice wrong
-FINANCE_ISSUE_FIELD = "woocommerce_finance_issue"
+from polish_payments.transactions import commit, savepoint
 
 # A Sales Order ERPNext doesn't invoice (On Hold, Closed), or that is invoiced and delivered (Completed)
 UNINVOICEABLE_STATUSES = ("On Hold", "Closed", "Completed")
@@ -108,22 +96,10 @@ def make_invoice(sales_order: str) -> str | None:
 				frappe.get_doc("Sales Order", sales_order),
 				_(
 					"Polish Payments couldn't make its Sales Invoice: {0}. Make it from the Sales Order."
-				).format(frappe.utils.strip_html(cstr(error))),
+				).format(strip_html(cstr(error))),
 			)
 		return None
 	return invoice.name if invoice else None
-
-
-def commit():
-	# The invoice is made for good, as the job is done with the order
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit
-
-
-def get_uninvoiceable_reason(sales_order) -> str | None:
-	"""
-	Why the app makes no invoice of a Sales Order, if it doesn't (`check_invoiceable`)
-	"""
-	return check_invoiceable(sales_order)[0]
 
 
 def check_invoiceable(sales_order) -> tuple[str | None, bool]:
@@ -132,7 +108,7 @@ def check_invoiceable(sales_order) -> tuple[str | None, bool]:
 	one not submitted, On Hold, Closed or Completed, one that still owes anything, one invoiced already (a draft
 	included), one a WooCommerce Order Import made (whenever: `booking.is_imported`), one no booking of the
 	app's paid, one whose payment the processor says was refunded, one conduit flagged with a finance issue no
-	person has marked dealt with (has_open_sync_issue), one whose Customer's NIP isn't the order's (for a
+	person has marked dealt with (`has_open_finance_issue`), one whose Customer's NIP isn't the order's (for a
 	person), or a consumer's while the switch is on, which waits for its fiscal receipt
 	"""
 	if sales_order.docstatus != 1:
@@ -153,7 +129,8 @@ def check_invoiceable(sales_order) -> tuple[str | None, bool]:
 		return _("its processor says the payment was refunded ({0})").format(confirmation), False
 	# A finance flag may say the Customer isn't the buyer ("check who bought it before invoicing"), or the totals
 	# the shop's. Marking it dealt with writes the Sales Order (db_set), whose on_change queues the job again.
-	if has_open_sync_issue(sales_order):
+	# A flag that doesn't touch the invoice (the courier's phone number) doesn't hold it.
+	if has_open_finance_issue(sales_order):
 		return _(
 			"it has a WooCommerce sync issue that may make its invoice wrong, not yet marked dealt with"
 		), False
@@ -163,32 +140,6 @@ def check_invoiceable(sales_order) -> tuple[str | None, bool]:
 	if waits_for_receipt(sales_order):
 		return _("its buyer has no NIP, so it is invoiced once its fiscal receipt has printed"), False
 	return None, False
-
-
-def has_open_sync_issue(sales_order) -> bool:
-	"""
-	Whether a flag of conduit's that may make the Sales Order's invoice wrong (its buyer, tax ID, lines, prices,
-	VAT or totals, or the order cancelled, reopened or refunded in the shop) waits for a person: conduit's
-	`has_open_finance_issue`. A flag that doesn't touch the invoice (a phone number the courier can't be given,
-	an Item without a price) doesn't hold it. With a conduit that doesn't tell the kinds apart yet (no function,
-	or its field not made by a migrate yet), every flag not marked dealt with holds the invoice, as before.
-	"""
-	if not conduit_tells_flags_apart():
-		return bool(
-			sales_order.get("woocommerce_sync_issue")
-			and not sales_order.get("woocommerce_sync_issue_checked_on")
-		)
-	return has_open_finance_issue(sales_order)
-
-
-def conduit_tells_flags_apart() -> bool:
-	"""
-	Whether the site's conduit marks the flags that may make the invoice wrong: its function, and its field
-	made by a migrate. Without either, a finance flag would read as none, and the invoice would go past it.
-	"""
-	return has_open_finance_issue is not None and frappe.get_meta("Sales Order").has_field(
-		FINANCE_ISSUE_FIELD
-	)
 
 
 def waits_for_receipt(sales_order) -> bool:
@@ -215,29 +166,15 @@ def get_refunded_confirmation(sales_order: str) -> str | None:
 	)
 
 
-def get_order_tax_id(sales_order) -> str | None:
-	"""
-	The NIP the shop's order of a Sales Order was placed with, as conduit keeps it ("" when it had none), or
-	None when conduit keeps none: an older conduit, or a Sales Order not of a shop
-	"""
-	if not sales_order.get("woocommerce_server") or not frappe.get_meta("Sales Order").has_field(
-		ORDER_TAX_ID_FIELD
-	):
-		return None
-	return cstr(sales_order.get(ORDER_TAX_ID_FIELD)).strip()
-
-
 def get_buyer_mismatch(sales_order) -> str | None:
 	"""
 	Why the Sales Order's Customer may not be the buyer the invoice must name: when the NIP its order was placed
-	with isn't its Customer's, compared as conduit compares them (`PL 526-025-09-95` is `5260250995`). Either
-	way round: a private order on a company's Customer would be invoiced to the company, and a company's order
-	on a Customer without a NIP to a consumer. A Sales Order conduit couldn't read the NIP of (its patch left
-	some older ones empty) waits for a person too, rather than be invoiced to a company it may not be.
+	with (conduit's `woocommerce_tax_id`, empty when it had none) isn't its Customer's, compared as conduit
+	compares them (`PL 526-025-09-95` is `5260250995`). Either way round: a private order on a company's Customer
+	would be invoiced to the company, and a company's order on a Customer without a NIP to a consumer. Conduit
+	keeps them the same; a person who edits or merges a Customer may not.
 	"""
-	ordered = get_order_tax_id(sales_order)
-	if ordered is None:
-		return None
+	ordered = cstr(sales_order.get("woocommerce_tax_id")).strip()
 	customer = cstr(frappe.db.get_value("Customer", sales_order.customer, "tax_id")).strip()
 	if normalise_tax_id(ordered) == normalise_tax_id(customer):
 		return None
@@ -284,8 +221,8 @@ def create_invoice(sales_order):
 	"""
 	A submitted Sales Invoice of all the Sales Order's lines, taking the Payment Entries allocated to it, dated
 	now: inserted and submitted together, so one that fails leaves no draft, nor a gap in the numbering, when
-	the job rolls it back. Delivering is a separate step, with its own Delivery Note. The lines' rates are what the customer paid, so ERPNext mustn't
-	write them over the Items' prices, which conduit would send to the shop.
+	the job rolls it back. Delivering is a separate step, with its own Delivery Note. The lines' rates are what
+	the customer paid, so ERPNext mustn't write them over the Items' prices, which conduit would send to the shop.
 	"""
 	invoice = make_sales_invoice(sales_order.name, ignore_permissions=True)
 	invoice.update_stock = 0

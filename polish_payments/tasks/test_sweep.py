@@ -10,7 +10,7 @@ from polish_payments.polish_payments.doctype.payment_confirmation.payment_confir
 	mark_issue_checked,
 )
 from polish_payments.tasks import check_payments, invoices, proformas, sweep
-from polish_payments.tasks.invoices import get_uninvoiceable_reason, make_invoice
+from polish_payments.tasks.invoices import check_invoiceable, make_invoice
 from polish_payments.tasks.test_check_payments import CheckCase
 from polish_payments.tests.fixtures import make_import_log, set_integrations_live
 
@@ -69,7 +69,6 @@ class TestUninvoiced(SweepCase):
 	def test_one_it_still_can_not_invoice_stays_listed(self):
 		sales_order = self.add_order()
 		frappe.db.set_value("Customer", sales_order.customer, "tax_id", "PL5260250995")
-		self.patch(invoices, "get_order_tax_id", return_value="")
 		check_payments.check_payments()
 		sweep.sweep()
 		sweep.sweep()
@@ -135,7 +134,7 @@ class TestPaidByHand(SweepCase):
 		# The app books nothing more, and leaves its invoice to people
 		self.assertEqual(self.get_payment_entries(sales_order.name), [payment])
 		self.assertEqual(
-			get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)),
+			check_invoiceable(frappe.get_doc("Sales Order", sales_order.name))[0],
 			"no payment of Polish Payments' pays it",
 		)
 		self.assertNotIn(sales_order.name, sweep.get_uninvoiced_orders())
@@ -311,7 +310,7 @@ class TestRefund(SweepCase):
 		self.assertEqual(frappe.db.get_value("Payment Entry", confirmation.payment_entry, "docstatus"), 1)
 		self.assertFalse(self.has_invoice(sales_order.name))
 		self.assertIsNone(make_invoice(sales_order.name))
-		self.assertIn("refunded", get_uninvoiceable_reason(frappe.get_doc("Sales Order", sales_order.name)))
+		self.assertIn("refunded", check_invoiceable(frappe.get_doc("Sales Order", sales_order.name))[0])
 		self.assertEqual(sweep.get_uninvoiced_orders(), [])
 
 		# Marked dealt with, it leaves the list, and the usual rules apply again: a person who kept the payment

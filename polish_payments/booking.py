@@ -211,7 +211,6 @@ def book_advance_payment(
 	amount: float,
 	paid_on,
 	reference_no: str,
-	bank_account: str | None = None,
 ):
 	"""
 	A submitted Payment Entry from the Sales Order's Customer, an advance on it, for `amount` in its currency,
@@ -254,11 +253,7 @@ def book_advance_payment(
 	payment_entry.reference_no = reference_no
 	payment_entry.reference_date = paid_on
 	# get_payment_entry gives it the company's default Bank Account, which a processor's payment must not carry
-	payment_entry.bank_account = bank_account
-	if bank_account:
-		payment_entry.set_bank_account_data()
-	else:
-		payment_entry.bank = payment_entry.bank_account_no = None
+	payment_entry.bank_account = payment_entry.bank = payment_entry.bank_account_no = None
 	payment_entry.insert()
 	payment_entry.submit()
 	return payment_entry
