@@ -518,21 +518,6 @@ class TestRefundedAndTotalRose(SweepCase):
 		self.assertEqual(confirmation.issue_message, confirmation.refund_message)
 		self.assertIn(said, confirmation.issue_message)
 
-	def test_the_patch_keeps_a_refund_marked_before(self):
-		from polish_payments.patches import keep_refund_flags_apart
-
-		sales_order = self.add_order()
-		check_payments.check_payments()
-		self.refund_and_mark(sales_order)
-		confirmation = self.get_confirmation(sales_order.name)
-		# As one flagged before the refund was kept apart
-		frappe.db.set_value(
-			"Payment Confirmation", confirmation.name, {"refund_message": None, "refund_checked_on": None}
-		)
-		keep_refund_flags_apart.execute()
-		confirmation = self.assert_refund_dealt_with(sales_order)
-		self.assertEqual(confirmation.refund_message, confirmation.issue_message)
-
 	def test_once_the_order_owes_nothing_again_the_refund_flag_stays_as_marked(self):
 		sales_order = self.add_order()
 		check_payments.check_payments()

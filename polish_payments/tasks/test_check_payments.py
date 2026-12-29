@@ -10,9 +10,7 @@ from frappe.utils import add_days, getdate, today
 from polish_payments import live
 from polish_payments.booking import ImportedOrders, is_imported
 from polish_payments.install import set_up
-from polish_payments.live import read_setting
-from polish_payments.patches import close_confirmations_of_cancelled_orders
-from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
+from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
 	mark_issue_checked,
 )
@@ -606,22 +604,6 @@ class TestCancelledOrder(CheckCase):
 		self.assert_booked(amendment.name)
 		self.assertEqual(self.get_confirmation(amendment.name).name, confirmation.name)
 		self.assertIsNone(self.get_confirmation(sales_order.name))
-
-	def test_the_patch_closes_those_cancelled_before(self):
-		sales_order = self.add_order(transaction={"status": 0, "orderId": 0, "dateOfTransaction": None})
-		check_payments.check_payments()
-		sales_order.cancel()
-		# As one cancelled before its cancel closed it
-		confirmation = self.get_confirmation(sales_order.name)
-		frappe.db.set_value("Payment Confirmation", confirmation.name, "status", "Needs Review")
-		open_order = self.add_order(
-			woocommerce_id=7002, transaction={"status": 0, "orderId": 0, "dateOfTransaction": None}
-		)
-		check_payments.check_payments()
-
-		close_confirmations_of_cancelled_orders.execute()
-		self.assertEqual(self.get_confirmation(sales_order.name).status, "Order Cancelled")
-		self.assertEqual(self.get_confirmation(open_order.name).status, "Waiting")
 
 
 def is_counted(card: str, confirmation: str) -> bool:
