@@ -14,7 +14,7 @@ The repo root is the app dir; the Python package is the nested `polish_payments/
 
 The bench is a frappe_docker devcontainer: `/home/dev/workspace/frappe_docker` on the host is `/workspace` in the containers, the bench its `development/frappe-bench`. Edit from the host, where git is; bench, Python and Frappe run only in the container `frappe_docker_devcontainer-frappe-1`. `development/start-frappe.sh` starts the containers and `bench start` (log: `frappe-bench/logs/bench-start.log`).
 
-**The bench's site, `development.localhost`, has the shop's real data and API keys.** With `integrations_live` on (below), a job run there asks the real Przelewy24 and books for good. Don't run the jobs or their buttons on it to try a change; the tests cover them. Keep Polish Payments Settings' `email_customers` as you find it. Put no customer, account number or tax ID from it in code, docs or commits.
+**The bench's site, `development.localhost`, has the shop's real data and API keys, and `integrations_live` on (below).** Read it only: never migrate it, write to it or run tests, jobs or buttons on it, as a job there asks the real Przelewy24 and books for good. Tests run on a throwaway site. Put no customer, account number or tax ID from it in code, docs or commits.
 
 woocommerce_conduit's [CLAUDE.md](../woocommerce_conduit/CLAUDE.md) describes the sync this app builds on: read its parts on the Order Import, the order lock and the flags before changing how a Sales Order is picked, booked or invoiced.
 
@@ -25,9 +25,9 @@ From the bench root in the container:
 ```bash
 docker exec -u frappe -w /workspace/development/frappe-bench frappe_docker_devcontainer-frappe-1 bash -lc '<bench command>'
 
-bench --site development.localhost migrate                       # after doctype JSON, custom field, card or workspace changes
-bench --site development.localhost run-tests --app polish_payments
-bench --site development.localhost run-tests --module polish_payments.tasks.test_invoices
+bench --site <test site> migrate                       # after doctype JSON, custom field, card or workspace changes
+bench --site <test site> run-tests --app polish_payments
+bench --site <test site> run-tests --module polish_payments.tasks.test_invoices
 bench build --app polish_payments
 ```
 
