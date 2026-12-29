@@ -3,6 +3,7 @@ import frappe
 from frappe.custom.doctype.property_setter.property_setter import make_property_setter
 from woocommerce_conduit.tasks.taxes import get_vat_rows
 
+from polish_payments.company_registry import make_territories
 from polish_payments.custom_fields import make_custom_fields
 from polish_payments.payment_methods import SETTINGS, make_clearing_accounts, make_modes_of_payment
 from polish_payments.processors import PROCESSORS
@@ -76,6 +77,7 @@ def set_up() -> None:
 	include_vat_in_shop_prices()
 	set_invoice_defaults()
 	format_polish_amounts()
+	make_territories()
 
 
 def set_settings_defaults(doctype: str) -> None:

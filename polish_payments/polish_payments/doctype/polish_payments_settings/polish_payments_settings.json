@@ -16,7 +16,9 @@
   "checks_section",
   "lookback_days",
   "invoices_section",
-  "print_receipts_before_invoices"
+  "print_receipts_before_invoices",
+  "company_registry_section",
+  "gus_api_key"
  ],
  "fields": [
   {
@@ -92,6 +94,17 @@
    "label": "Print Fiscal Receipts Before Consumer Invoices",
    "default": "0",
    "description": "Invoice a buyer without a NIP only once the fiscal receipt of the sale has printed. Until Polish Payments prints receipts, their orders aren't invoiced at all while this is on. Off, every invoice is made and submitted at once, and nothing prints. Turn it on before KSeF's Send to KSeF, and off after it."
+  },
+  {
+   "fieldname": "company_registry_section",
+   "fieldtype": "Section Break",
+   "label": "Company Registry"
+  },
+  {
+   "description": "GUS's API key for REGON (BIR1), from regon_bir@stat.gov.pl. Without it, companies are looked up in the Ministry of Finance's VAT white list.",
+   "fieldname": "gus_api_key",
+   "fieldtype": "Password",
+   "label": "GUS API Key"
   }
  ],
  "grid_page_length": 50,
