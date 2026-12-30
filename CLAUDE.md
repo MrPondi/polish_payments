@@ -75,7 +75,7 @@ CI runs the tests on a fresh site through conduit's shared workflows, and Frappe
 ### Proformas (`tasks/proformas.py`, `proforma_print.py`)
 
 - ERPNext's own Proforma Invoice, made when a bank transfer order's Sales Order is submitted, once; a person makes another from the Sales Order. Its number, which the customer writes in the transfer's title, is what the statement import will find the order by. The shop's old proforma plugin has numbers of its own: never match on them.
-- Made again when the lines change, cancelled when the unpaid order is; **a paid order's proforma stays**, as the customer paid on its number, and the order's cancel is refused until a person settles the payment.
+- Made again when the lines change, or when the Customer becomes a company in place (conduit's `woocommerce_buyer_changed`), cancelled when the unpaid order is; **a paid order's proforma stays**, as the customer paid on its number, and the order's cancel is refused until a person settles the payment.
 - An amended order gets a new proforma with a new number, which the owner accepts.
 - Emailed only while `email_customers` is ticked, the site has a default outgoing Email Account and emails aren't muted. The sweep makes a missing one only within 7 days, so ticking `make_proformas` doesn't email the customers of past weeks.
 

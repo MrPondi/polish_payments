@@ -4,7 +4,8 @@ maps to Polish Payments Settings' bank transfer Mode of Payment, a job after com
 (ERPNext's own) of all its lines and submits it, which renders it with the default proforma print format
 ("Faktura proforma") and attaches the PDF. Once per Sales Order: another is made from ERPNext's own button on the
 Sales Order. When the lines of a Sales Order still unpaid change after its proforma (conduit's Update Items),
-the proforma is cancelled and made again. When an unpaid Sales Order is cancelled, its proformas are cancelled
+the proforma is cancelled and made again, and so it is when conduit gives the Sales Order's Customer, converted in
+place, a company's name and NIP. When an unpaid Sales Order is cancelled, its proformas are cancelled
 with it; a paid one's cancel is refused, saying so.
 
 It is emailed to the Sales Order's contact email only while `email_customers` is ticked, the site has a
@@ -20,6 +21,7 @@ from erpnext.selling.doctype.proforma_invoice.proforma_invoice import send_profo
 from frappe import _
 from frappe.query_builder import Case
 from frappe.utils import add_days, add_to_date, cint, flt, now_datetime, today
+from woocommerce_conduit.tasks.sync import enqueue_after_commit_unless_queued, enqueue_unless_queued
 
 from polish_payments.booking import (
 	ImportedOrders,
@@ -55,12 +57,10 @@ def enqueue_proforma(doc, method=None) -> None:
 		return
 	if not cint(frappe.db.get_single_value(SETTINGS, "make_proformas")) or not is_bank_transfer(doc):
 		return
-	frappe.enqueue(
+	enqueue_after_commit_unless_queued(
 		"polish_payments.tasks.proformas.make_proforma",
-		queue="long",
 		job_id=f"polish_payments_proforma::{doc.name}",
-		deduplicate=True,
-		enqueue_after_commit=True,
+		queue="long",
 		sales_order=doc.name,
 	)
 
@@ -95,39 +95,55 @@ def enqueue_proforma_update(doc, method=None) -> None:
 	proforma = get_replaceable_proforma(doc.name)
 	if not proforma or not proforma_differs(proforma, doc):
 		return
-	frappe.enqueue(
+	# Another is queued behind one that runs, which may have read the lines before this change
+	enqueue_after_commit_unless_queued(
 		"polish_payments.tasks.proformas.remake_proforma",
-		queue="long",
 		job_id=f"polish_payments_proforma_update::{doc.name}",
-		deduplicate=True,
-		enqueue_after_commit=True,
+		queue="long",
 		sales_order=doc.name,
 	)
 
 
-def remake_proforma(sales_order: str) -> str | None:
+def enqueue_proforma_for_new_buyer(doc, method=None) -> None:
 	"""
-	Background job: the proforma of a Sales Order whose lines changed, made again: the old one cancelled, a new
-	one of all its lines submitted, and emailed if the rules allow. Only while nothing pays the order, as a
-	customer who paid has used the old number. Its name, or None when none was made.
+	Sales Order woocommerce_buyer_changed (conduit's, when its Customer became a company): make its proforma
+	again after commit, with the company on it. Whatever the settings make now, as the one it has names the
+	wrong buyer.
+	"""
+	if not get_replaceable_proforma(doc.name):
+		return
+	enqueue_after_commit_unless_queued(
+		"polish_payments.tasks.proformas.remake_proforma",
+		job_id=f"polish_payments_proforma_buyer::{doc.name}",
+		queue="long",
+		sales_order=doc.name,
+		buyer_changed=True,
+	)
+
+
+def remake_proforma(sales_order: str, buyer_changed: bool = False) -> str | None:
+	"""
+	Background job: the proforma of a Sales Order whose lines or buyer changed, made again: the old one
+	cancelled, a new one of all its lines submitted, and emailed if the rules allow. Only while nothing pays the
+	order, as a customer who paid has used the old number. Its name, or None when none was made.
 	"""
 	if not is_submitted("Sales Order", sales_order):
 		return None
 	with order_lock(sales_order):
 		doc = frappe.get_doc("Sales Order", sales_order)
 		old = get_replaceable_proforma(sales_order)
-		if not old or get_unpayable_reason(doc) or not proforma_differs(old, doc):
+		if not old or get_unpayable_reason(doc) or not (buyer_changed or proforma_differs(old, doc)):
 			return None
 		old = frappe.get_doc("Proforma Invoice", old)
 		old.flags.ignore_permissions = True
 		old.cancel()
 		proforma = create_proforma(doc)
-		doc.add_comment(
-			"Info",
-			_("Proforma {0} replaces {1}, as the order's lines changed").format(
-				frappe.bold(proforma.name), frappe.bold(old.name)
-			),
+		message = (
+			_("Proforma {0} replaces {1}, as the order's buyer became a company")
+			if buyer_changed
+			else _("Proforma {0} replaces {1}, as the order's lines changed")
 		)
+		doc.add_comment("Info", message.format(frappe.bold(proforma.name), frappe.bold(old.name)))
 	send_proforma(proforma.name, doc.contact_email)
 	return proforma.name
 
@@ -295,11 +311,10 @@ def enqueue_missing_proformas() -> None:
 	that fails again is logged, as every failed job is.
 	"""
 	for sales_order in get_orders_without_proforma():
-		frappe.enqueue(
+		enqueue_unless_queued(
 			"polish_payments.tasks.proformas.make_proforma",
-			queue="long",
 			job_id=f"polish_payments_proforma::{sales_order}",
-			deduplicate=True,
+			queue="long",
 			sales_order=sales_order,
 		)
 
