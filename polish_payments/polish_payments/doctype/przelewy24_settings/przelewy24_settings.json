@@ -7,7 +7,6 @@
  "field_order": [
   "enabled",
   "credentials_section",
-  "merchant_id",
   "pos_id",
   "column_break_credentials",
   "report_key",
@@ -28,11 +27,6 @@
    "fieldtype": "Section Break",
    "label": "Credentials",
    "description": "From the Przelewy24 panel of the shop's production account: the app always asks secure.przelewy24.pl. The REST API is asked with the POS ID and the report key; nothing is ever charged or changed."
-  },
-  {
-   "fieldname": "merchant_id",
-   "fieldtype": "Data",
-   "label": "Merchant ID"
   },
   {
    "fieldname": "pos_id",
@@ -78,7 +72,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-13 18:00:00.000000",
+ "modified": "2026-12-29 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Polish Payments",
  "name": "Przelewy24 Settings",

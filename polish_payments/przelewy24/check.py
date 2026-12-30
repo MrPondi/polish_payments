@@ -5,9 +5,9 @@ The shop's Przelewy24 plugin keeps the `sessionId` it registered the transaction
 (`_p24_order_session_id`), and Przelewy24's `orderId` once it is paid (`_p24_order_id`). The transaction's
 `status` is 0 no payment, 1 advance payment, 2 paid, 3 returned.
 
-No real answer of that call had been read when this was written, so it is read defensively: Paid only for
-status 2 with an `orderId`, an `amount` in grosze equal to the order's total, the order's currency and a
-`dateOfTransaction` that reads as a date. Anything else that isn't status 0 is Needs Review, never booked.
+Few real answers of that call have been read, so it is read defensively: Paid only for status 2 with an
+`orderId`, an `amount` in grosze equal to the order's total, the order's currency and a `dateOfTransaction` that
+reads as a date. Anything else that isn't status 0 is Needs Review, never booked.
 What Przelewy24 kept of the payment, its `fee` (a string, in grosze), is kept as the confirmation's fee.
 ROADMAP.md (phase 3, Przelewy24's open questions) lists what is still to check against the real API.
 """

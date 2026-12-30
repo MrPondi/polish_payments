@@ -4,18 +4,18 @@ only: it asks what became of a transaction, and never charges, refunds or change
 
 It takes Basic auth, the POS id and the panel's report key, through an httpx.Client of its own, whose way out
 is Przelewy24Transport. A request that Przelewy24 turns away as busy (429), that fails (5xx) or whose
-connection drops is sent again (`retries.get_retry_delay`, as conduit's WooCommerce client does). What still
-fails is raised as `read_json` says: refused credentials or account stop a run, a busy, failing or unreachable
-Przelewy24 skips the order for this run, and any other refusal, or an odd answer, is an unexpected answer. Failed
-requests, and all of them while the settings' Log All Requests is ticked, are kept as Integration Requests
-(service "Przelewy24"), written with `frappe.deferred_insert`, so a rolled-back job keeps its log. The report
+connection drops is sent again (`retries.get_retry_delay`). What still fails is raised as `read_json` says:
+refused credentials or account stop a run, a busy, failing or unreachable Przelewy24 skips the order for this
+run, and any other refusal, or an odd answer, is an unexpected answer. Failed requests, and all of them while
+the settings' Log All Requests is ticked, are kept as Integration Requests (service "Przelewy24"), written with
+`frappe.deferred_insert`, so a rolled-back job keeps its log (Frappe saves them every 15 minutes). The report
 key, sent in the Authorization header, is never kept in them.
 
 It calls out only while the site's config has `integrations_live` on (`live.py`): a restored or copied site
-never does. It always asks Przelewy24's production, and nothing (a setting, the site's config, a flag) turns that off: the
-sandbox is asked only by the live tests (`polish_payments/tests/live`), under `frappe.flags.live_test`. Other
-tests give the client an httpx.MockTransport, and a request of a client without one is refused, as is
-production under a live test.
+never does. It always asks Przelewy24's production, and nothing (a setting, the site's config, a flag) turns
+that off: the sandbox is asked only by the live tests (`polish_payments/tests/live`), under
+`frappe.flags.live_test`. Other tests give the client an httpx.MockTransport, and a request of a client without
+one is refused, as is production under a live test.
 """
 
 import traceback
@@ -30,8 +30,9 @@ from frappe import _
 from frappe.deferred_insert import deferred_insert
 from frappe.utils import cstr
 from frappe.utils.caching import request_cache
+from woocommerce_conduit.integrations import integrations_live
 
-from polish_payments.live import get_off_message, integrations_live
+from polish_payments.live import get_off_message
 from polish_payments.processors import ProcessorError, ProcessorUnavailable, UnexpectedAnswer
 from polish_payments.retries import get_retry_delay
 
@@ -178,8 +179,8 @@ class Przelewy24Client:
 class Przelewy24Transport(httpx.BaseTransport):
 	"""
 	The way out to Przelewy24: refuses a test that didn't mock it, and any call while the site's
-	`integrations_live` is off, sends a request again while
-	`get_retry_delay` says so, and keeps requests as Integration Requests
+	`integrations_live` is off, sends a request again while `get_retry_delay` says so, and keeps requests as
+	Integration Requests
 	"""
 
 	def __init__(self, client: Przelewy24Client, transport: httpx.BaseTransport | None = None):

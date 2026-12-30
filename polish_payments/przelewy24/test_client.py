@@ -309,7 +309,7 @@ class TestTheGuard(IntegrationTestCase):
 		client = Przelewy24Client("12345", "key")
 		with (
 			patch.dict(frappe.flags, {"live_test": True}),
-			patch("polish_payments.live.read_setting", return_value=None),
+			patch("woocommerce_conduit.integrations.get_switch_value", return_value=None),
 			patch.object(httpx.HTTPTransport, "handle_request") as network,
 		):
 			self.assertRaisesRegex(Przelewy24Unavailable, "integrations_live", client.test_access)
@@ -319,7 +319,7 @@ class TestTheGuard(IntegrationTestCase):
 		client = Przelewy24Client("12345", "key")
 		with (
 			patch.object(frappe, "in_test", False),
-			patch("polish_payments.live.read_setting", return_value=None),
+			patch("woocommerce_conduit.integrations.get_switch_value", return_value=None),
 			patch.object(httpx.HTTPTransport, "handle_request") as network,
 		):
 			self.assertRaisesRegex(Przelewy24Unavailable, "integrations_live", client.test_access)

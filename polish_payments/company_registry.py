@@ -12,8 +12,8 @@ from xml.etree import ElementTree
 import frappe
 import httpx
 from frappe.utils import cstr, nowdate
+from woocommerce_conduit.integrations import integrations_live
 
-from polish_payments.live import integrations_live
 from polish_payments.payment_methods import SETTINGS
 
 GUS_URL = "https://wyszukiwarkaregon.stat.gov.pl/wsBIR/UslugaBIRzewnPubl.svc"

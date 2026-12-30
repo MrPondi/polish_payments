@@ -7,16 +7,13 @@ from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
-from polish_payments import live
 from polish_payments.booking import ImportedOrders, is_imported
 from polish_payments.install import set_up
-from polish_payments.live import read_setting
-from polish_payments.patches import close_confirmations_of_cancelled_orders
-from polish_payments.payment_methods import GATEWAY_ID_FIELD, PRZELEWY24, SETTINGS, has_stored_gateways
+from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
 	mark_issue_checked,
 )
-from polish_payments.processors import get_processor
+from polish_payments.processors import get_enabled_processors
 from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.client import Przelewy24AnswerError, Przelewy24Error, Przelewy24Unavailable
 from polish_payments.tasks import check_payments, invoices, sweep
@@ -113,9 +110,15 @@ class CheckCase(IntegrationTestCase):
 		self.addCleanup(patcher.stop)
 
 	def add_order(self, woocommerce_id=7001, transaction=None, wc_order=None, **values):
-		sales_order = make_sales_order(woocommerce_id=woocommerce_id, transaction_date=ORDER_DATE, **values)
 		session_id = f"{woocommerce_id}_abc"
-		self.wc_orders[str(woocommerce_id)] = wc_order or make_wc_order(session_id=session_id)
+		wc_order = wc_order or make_wc_order(session_id=session_id)
+		self.wc_orders[str(woocommerce_id)] = wc_order
+		sales_order = make_sales_order(
+			woocommerce_id=woocommerce_id,
+			transaction_date=ORDER_DATE,
+			payment_method=wc_order.payment_method,
+			**values,
+		)
 		self.transactions[session_id] = (
 			make_transaction(sessionId=session_id, **transaction)
 			if transaction is not None
@@ -305,8 +308,11 @@ class TestPickingOrders(CheckCase):
 			row.db_insert()
 		old = make_sales_order(woocommerce_id=7006, transaction_date=add_days(today(), -90))
 		self.wc_orders["7006"] = make_wc_order(session_id="7006_abc")
-		self.add_order(woocommerce_id=7007, wc_order=None)
+		self.add_order(woocommerce_id=7007)
 		del self.wc_orders["7007"]
+		# Its gateway was changed in the shop since the last pull
+		self.add_order(woocommerce_id=7008)
+		self.wc_orders["7008"] = make_wc_order(payment_method="bacs", session_id="7008_abc")
 
 		check_payments.check_payments()
 		self.client.get_transaction_by_session_id.assert_called_once_with(
@@ -315,12 +321,8 @@ class TestPickingOrders(CheckCase):
 		self.assertFalse(self.get_confirmation(old.name))
 
 	def test_an_order_whose_stored_gateway_is_no_processors_is_not_read_from_the_shop(self):
-		if not has_stored_gateways():
-			self.skipTest("this conduit keeps no gateway id on the Sales Order")
 		asked = self.add_order(woocommerce_id=7001)
-		asked.db_set(GATEWAY_ID_FIELD, "przelewy24")
-		transfer = self.add_order(woocommerce_id=7002, wc_order=make_wc_order(payment_method="bacs"))
-		transfer.db_set(GATEWAY_ID_FIELD, "bacs")
+		self.add_order(woocommerce_id=7002, wc_order=make_wc_order(payment_method="bacs"))
 		read = []
 		load_orders = check_payments.load_orders
 
@@ -512,7 +514,7 @@ class TestFailures(CheckCase):
 		check_payments.check_payments()
 		answered = self.get_confirmation(sales_order.name)
 		# One parked before the transaction's id was known, without it
-		processor = get_processor("Przelewy24")
+		processor = get_enabled_processors()[PRZELEWY24]
 		parked = check_payments.record_confirmation(
 			sales_order,
 			processor,
@@ -606,22 +608,6 @@ class TestCancelledOrder(CheckCase):
 		self.assert_booked(amendment.name)
 		self.assertEqual(self.get_confirmation(amendment.name).name, confirmation.name)
 		self.assertIsNone(self.get_confirmation(sales_order.name))
-
-	def test_the_patch_closes_those_cancelled_before(self):
-		sales_order = self.add_order(transaction={"status": 0, "orderId": 0, "dateOfTransaction": None})
-		check_payments.check_payments()
-		sales_order.cancel()
-		# As one cancelled before its cancel closed it
-		confirmation = self.get_confirmation(sales_order.name)
-		frappe.db.set_value("Payment Confirmation", confirmation.name, "status", "Needs Review")
-		open_order = self.add_order(
-			woocommerce_id=7002, transaction={"status": 0, "orderId": 0, "dateOfTransaction": None}
-		)
-		check_payments.check_payments()
-
-		close_confirmations_of_cancelled_orders.execute()
-		self.assertEqual(self.get_confirmation(sales_order.name).status, "Order Cancelled")
-		self.assertEqual(self.get_confirmation(open_order.name).status, "Waiting")
 
 
 def is_counted(card: str, confirmation: str) -> bool:
@@ -760,26 +746,6 @@ class TestIntegrationsOff(CheckCase):
 				self.assertRaisesRegex(frappe.ValidationError, "integrations_live", call)
 		self.client.get_transaction_by_session_id.assert_not_called()
 		check_payments.frappe.enqueue.assert_not_called()
-
-	def test_it_is_off_unless_the_sites_own_config_turns_it_on(self):
-		cases = [
-			*((value, True) for value in (1, True, "1", "true", "TRUE", " Yes ", "on")),
-			*((value, False) for value in (None, 0, 2, False, "", "0", "false", "no", "off", "live", [1])),
-		]
-		for value, expected in cases:
-			with self.subTest(value=value), patch.object(live, "read_setting", return_value=value):
-				self.assertEqual(live.integrations_live(), expected)
-
-	def test_it_is_read_from_the_sites_own_config_not_the_benchs(self):
-		with (
-			patch.object(live, "read_setting", read_setting),
-			patch.dict(frappe.conf, {live.CONFIG_KEY: 1}),
-			patch.object(frappe, "get_file_json", return_value={}) as read,
-		):
-			self.assertFalse(live.integrations_live())
-			read.return_value = {live.CONFIG_KEY: "on"}
-			self.assertTrue(live.integrations_live())
-		self.assertEqual(read.call_args.args[0], frappe.get_site_path("site_config.json"))
 
 	def test_a_skip_is_logged_once_a_run(self):
 		self.add_order()

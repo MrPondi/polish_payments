@@ -8,7 +8,7 @@ from frappe.tests import IntegrationTestCase
 from woocommerce_conduit.woocommerce.doctype.woocommerce_server.woocommerce_server import WooCommerceServer
 
 from polish_payments.install import set_up
-from polish_payments.payment_methods import BANK_TRANSFER, PRZELEWY24, SETTINGS, get_mode_of_payment
+from polish_payments.payment_methods import BANK_TRANSFER, PRZELEWY24, SETTINGS, get_payment_method_map
 from polish_payments.tests.fixtures import SERVER, make_server
 
 IGNORE_TEST_RECORD_DEPENDENCIES = ["Mode of Payment", "WooCommerce Server"]
@@ -28,11 +28,12 @@ class TestPolishPaymentsSettings(IntegrationTestCase):
 		)
 		self.settings.append("payment_method_map", {"woocommerce_server": SERVER, "payment_method": "cod"})
 		self.settings.save()
-		self.assertEqual(get_mode_of_payment(SERVER, "bacs"), BANK_TRANSFER)
+		method_map = get_payment_method_map()
+		self.assertEqual(method_map.get((SERVER, "bacs")), BANK_TRANSFER)
 		# A gateway without a Mode of Payment, or without a row, is left alone
-		self.assertIsNone(get_mode_of_payment(SERVER, "cod"))
-		self.assertIsNone(get_mode_of_payment(SERVER, "przelewy24"))
-		self.assertIsNone(get_mode_of_payment("other.example.com", "bacs"))
+		self.assertIsNone(method_map.get((SERVER, "cod")))
+		self.assertIsNone(method_map.get((SERVER, "przelewy24")))
+		self.assertIsNone(method_map.get(("other.example.com", "bacs")))
 
 	def test_a_gateway_is_mapped_once(self):
 		for _ in range(2):

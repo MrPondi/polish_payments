@@ -19,9 +19,8 @@ add_to_apps_screen = [
 	}
 ]
 
-# The Modes of Payment, the processors' clearing accounts, the settings' defaults and Selling Settings'
-# proformas, made when missing
-# The Modes of Payment first: Frappe saves the settings, whose defaults link to them, before after_install
+# What the app and the shop's invoices need of the site (install.set_up). The Modes of Payment first: Frappe
+# saves the settings, whose defaults link to them, before after_install
 before_install = "polish_payments.install.before_install"
 after_install = "polish_payments.install.after_install"
 after_migrate = "polish_payments.install.after_migrate"
@@ -60,7 +59,6 @@ doc_events = {
 		"before_submit": "polish_payments.sales_invoice.refuse_consumer_invoice_without_receipt",
 	},
 }
-
 
 scheduler_events = {
 	# The processors are asked about the unpaid orders every hour, as conduit pulls them in

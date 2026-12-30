@@ -50,9 +50,8 @@ from polish_payments.live import skip_unless_live, throw_unless_live
 from polish_payments.payment_methods import (
 	GATEWAY_ID_FIELD,
 	SETTINGS,
+	get_gateway,
 	get_payment_method_map,
-	get_stored_gateway,
-	has_stored_gateways,
 )
 from polish_payments.processors import (
 	NEEDS_REVIEW,
@@ -66,7 +65,7 @@ from polish_payments.processors import (
 	UnexpectedAnswer,
 	get_enabled_processors,
 )
-from polish_payments.transactions import savepoint
+from polish_payments.transactions import commit, rollback, savepoint
 
 # A Payment Confirmation's statuses: what the processor said, Booked for a payment the app booked, Paid by Hand
 # for one a person booked while it waited for them (the daily sweep's), and Order Cancelled for one that waited
@@ -209,22 +208,12 @@ class Outages:
 		return [found for found in self.unexpected if found[1].name in self.working]
 
 
-def commit():
-	# Each order is booked for good once checked, as a Data Import does, before its lock is let go
-	frappe.db.commit()  # nosemgrep: frappe-manual-commit
-
-
-def rollback():
-	frappe.db.rollback()
-
-
 def get_orders_to_check(processors: dict[str, Processor]):
 	"""
-	(Sales Order, WooCommerce order, processor) of each unpaid Sales Order within the lookback whose order's
-	gateway maps to an enabled processor's Mode of Payment, and that no WooCommerce Order Import made, but those
-	whose processor refused to answer about them (`get_orders_not_asked`). A Sales Order whose gateway conduit
-	keeps, and maps to none, isn't read from the shop; the others are, for the processors' meta and the gateway as
-	it is now.
+	(Sales Order, WooCommerce order, processor) of each unpaid Sales Order within the lookback whose gateway maps
+	to an enabled processor's Mode of Payment, and that no WooCommerce Order Import made, but those whose
+	processor refused to answer about them (`get_orders_not_asked`). Only their orders are read from the shop, for
+	the processors' meta and the gateway as it is now.
 	"""
 	method_map = get_payment_method_map()
 	servers = sorted({server for (server, _), mode in method_map.items() if mode in processors})
@@ -247,17 +236,13 @@ def get_orders_to_check(processors: dict[str, Processor]):
 			"grand_total",
 			"rounded_total",
 			"advance_paid",
-			*([GATEWAY_ID_FIELD] if has_stored_gateways() else []),
+			GATEWAY_ID_FIELD,
 		],
 		order_by="transaction_date asc, creation asc",
 	)
 	by_server = defaultdict(list)
 	for row in sales_orders:
-		if (gateway := get_stored_gateway(row)) and method_map.get((row.woocommerce_server, gateway)) not in (
-			processors
-		):
-			continue
-		if get_amount_owed(row) > 0:
+		if method_map.get(get_gateway(row)) in processors and get_amount_owed(row) > 0:
 			by_server[row.woocommerce_server].append(row)
 
 	meta_keys = sorted({key for processor in processors.values() for key in processor.meta_keys})

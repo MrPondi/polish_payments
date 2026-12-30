@@ -81,8 +81,7 @@ def needs_receipt(invoice) -> bool:
 def set_fiscal_status(doc, method=None) -> None:
 	"""
 	Sales Invoice validate: Pending for a draft that needs its receipt, nothing for another draft, and Not
-	Required for one submitted without (the buyer has a NIP, a return, or the switch is off). A status the
-	printing set (Printed, Uncertain, Failed), or Not Required set before, is kept.
+	Required for one submitted without (the buyer has a NIP, a return, or the switch is off), which is kept.
 	"""
 	if doc.get("fiscal_status") not in (None, "", PENDING) or getattr(doc, "_action", None) not in (
 		"save",

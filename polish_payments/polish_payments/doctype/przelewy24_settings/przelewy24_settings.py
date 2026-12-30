@@ -4,8 +4,9 @@
 import frappe
 from frappe import _
 from frappe.model.document import Document
+from woocommerce_conduit.integrations import integrations_live
 
-from polish_payments.live import get_off_message, integrations_live
+from polish_payments.live import get_off_message
 from polish_payments.payment_methods import make_clearing_accounts, validate_mode_of_payment_not_picked
 from polish_payments.przelewy24.client import SERVICE, Przelewy24Client, Przelewy24Error
 
@@ -21,7 +22,6 @@ class Przelewy24Settings(Document):
 
 		enabled: DF.Check
 		log_all_requests: DF.Check
-		merchant_id: DF.Data | None
 		mode_of_payment: DF.Link | None
 		pos_id: DF.Data | None
 		report_key: DF.Password | None

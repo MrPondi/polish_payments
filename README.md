@@ -1,10 +1,10 @@
 ### Polish Payments
 
-Finds out which Sales Orders have been paid, by asking the Polish payment processors and reading the bank statement, and records their Payment Entries in ERPNext.
+Finds out which Sales Orders have been paid, by asking the Polish payment processors, records their Payment Entries in ERPNext, and makes their Sales Invoices.
 
 The Sales Orders are those of WooCommerce orders, which [woocommerce_conduit](https://github.com/MrPondi/woocommerce_conduit) brings into ERPNext. The shop's own plugins and staff charge the customers; this app only finds out what was paid, and books it.
 
-> **Status:** Przelewy24 is built, and waits for its credentials. Proformas for bank transfer orders are built. The PKO statements and Credit Agricole are still to come: [ROADMAP.md](ROADMAP.md) is the plan.
+> **Status:** Przelewy24, the invoices of the orders it pays, and proformas for bank transfer orders are built. The PKO statements, Credit Agricole and fiscal receipts, described below as they are meant to work, are still to come: [ROADMAP.md](ROADMAP.md) is the plan.
 
 ### What it does
 
@@ -46,10 +46,11 @@ Then:
 - In Polish Payments Settings' Payment Method Map, **Add Missing Payment Methods** reads the shop's payment methods through woocommerce_conduit; give each its Mode of Payment: bank transfer and cash on delivery Przelew bankowy, Przelewy24 Przelewy24. A payment method without one is left alone.
 - The app ticks Enable Proforma Invoice in Selling Settings and sets Faktura proforma as the default proforma print format; pick the email template proformas go out with there. Turn proformas off with Make Proformas in Polish Payments Settings.
 - Proformas are made but not emailed until you tick Email Customers in Polish Payments Settings. Tick it once the site has a working outgoing Email Account.
-- Give the company its PKO Bank Account, as the company's default (the proforma prints its number; statements are imported into it), its NIP (Tax ID) and an Address (the proforma prints both), and upload statements as PKO Statement Imports. For amounts printed the Polish way (`6 699,00 zł`), set the number format `# ###,##` in System Settings and tick Show Currency Symbol on Right Side on the PLN Currency.
+- Give the company its PKO Bank Account, as the company's default (the proforma prints its number; statements are imported into it), its NIP (Tax ID) and an Address (the proforma prints both), and, once built, upload statements as PKO Statement Imports. Amounts are printed the Polish way (`6 699,00 zł`): the app sets the number format and the PLN currency's, unless you chose another.
 - Przelewy24 Settings (and Credit Agricole Settings, once built) are under Providers on the Polish Payments workspace.
-- Fill in Przelewy24 Settings: the POS id, the merchant id and the report key from the Przelewy24 panel of the shop's production account (the app always asks production), and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour; to check now, use **Check Payments** on Przelewy24 Settings, empty for every order or with one Sales Order to see what Przelewy24 says about it. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace, and so is what Przelewy24 kept of the payments booked (Processor Fees, from each transaction's fee).
-- Fill in Credit Agricole Settings: the shop's id with the bank (PSP…), the password agreed with it, and which id the bank knows orders by (the WooCommerce ID, as the shop's integration sends it). Map the shop's Credit Agricole payment method to its Mode of Payment, Credit Agricole Raty, in the Payment Method Map.
+- On the site that runs the shop, and only there, let the bench's apps call real services: `bench --site <site> set-config -p integrations_live 1`. Without it, as on a restored or copied site, Przelewy24 is never asked.
+- Fill in Przelewy24 Settings: the POS id and the report key from the Przelewy24 panel of the shop's production account (the app always asks production), and tick Enabled; saving checks that Przelewy24 takes them. Its orders are then checked every hour; to check now, use **Check Payments** on Przelewy24 Settings, empty for every order or with one Sales Order to see what Przelewy24 says about it. What Przelewy24 said about each order is a Payment Confirmation; those that need a person are counted on the workspace, and so is what Przelewy24 kept of the payments booked (Processor Fees, from each transaction's fee).
+- Once built, fill in Credit Agricole Settings: the shop's id with the bank (PSP…), the password agreed with it, and which id the bank knows orders by (the WooCommerce ID, as the shop's integration sends it). Map the shop's Credit Agricole payment method to its Mode of Payment, Credit Agricole Raty, in the Payment Method Map.
 
 ### Contributing
 
@@ -65,13 +66,12 @@ Pre-commit is configured to use the following tools for checking and formatting 
 - ruff
 - eslint
 - prettier
-- pyupgrade
 
 ### CI
 
 This app can use GitHub Actions for CI. The following workflows are configured:
 
-- CI: Installs this app and runs unit tests on every push to `version-16` branch.
+- CI: Installs this app and runs its tests on every pull request and every push to `version-16`.
 - Live tests: runs the tests that reach Przelewy24's sandbox (`polish_payments/tests/live`), with the secrets of the GitHub Environment `live`; started by hand, and weekly when there are commits since its last run; never on a push or a pull request. The app itself always asks Przelewy24's production.
 - Linters: Runs [Frappe Semgrep Rules](https://github.com/frappe/semgrep-rules) and [pip-audit](https://pypi.org/project/pip-audit/) on every pull request.
 

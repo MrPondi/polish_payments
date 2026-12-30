@@ -1,11 +1,11 @@
 """
-A proforma for every bank transfer order (phase 1a). When the Sales Order of a shop's order is submitted, a job
-after commit takes the order's gateway (conduit's id on the Sales Order, else the shop's) and, when it maps to Polish Payments Settings' bank
-transfer Mode of Payment, makes a Proforma Invoice (ERPNext's own) of all its lines and submits it, which
-renders it with the default proforma print format ("Faktura proforma") and attaches the PDF. Once per Sales
-Order: another is made from ERPNext's own button on the Sales Order. When the lines of a Sales Order still
-unpaid change after its proforma (conduit's Update Items), the proforma is cancelled and made again. When an
-unpaid Sales Order is cancelled, its proformas are cancelled with it; a paid one's cancel is refused, saying so.
+A proforma for every bank transfer order. When the Sales Order of a shop's order is submitted, and its gateway
+maps to Polish Payments Settings' bank transfer Mode of Payment, a job after commit makes a Proforma Invoice
+(ERPNext's own) of all its lines and submits it, which renders it with the default proforma print format
+("Faktura proforma") and attaches the PDF. Once per Sales Order: another is made from ERPNext's own button on the
+Sales Order. When the lines of a Sales Order still unpaid change after its proforma (conduit's Update Items),
+the proforma is cancelled and made again. When an unpaid Sales Order is cancelled, its proformas are cancelled
+with it; a paid one's cancel is refused, saying so.
 
 It is emailed to the Sales Order's contact email only while `email_customers` is ticked, the site has a
 default outgoing Email Account and emails aren't muted; otherwise it is left for a person to send from its
@@ -19,7 +19,7 @@ import frappe
 from erpnext.selling.doctype.proforma_invoice.proforma_invoice import send_proforma_email
 from frappe import _
 from frappe.query_builder import Case
-from frappe.utils import add_days, add_to_date, cint, cstr, flt, now_datetime, today
+from frappe.utils import add_days, add_to_date, cint, flt, now_datetime, today
 
 from polish_payments.booking import (
 	ImportedOrders,
@@ -28,14 +28,12 @@ from polish_payments.booking import (
 	is_submitted,
 	order_lock,
 )
-from polish_payments.live import skip_unless_live
 from polish_payments.payment_methods import (
 	GATEWAY_ID_FIELD,
 	SETTINGS,
 	get_bank_transfer_mode_of_payment,
+	get_gateway,
 	get_payment_method_map,
-	get_stored_gateway,
-	has_stored_gateways,
 )
 from polish_payments.proforma_print import PRINT_FORMAT
 from polish_payments.transactions import savepoint
@@ -48,28 +46,14 @@ RETRY_PROFORMAS_FOR_DAYS = 7
 
 def enqueue_proforma(doc, method=None) -> None:
 	"""
-	Sales Order on_submit: make its proforma after commit, when it may be a bank transfer order: its gateway
-	maps to the bank transfer Mode of Payment, or, when conduit keeps none on the Sales Order, some gateway of
-	its shop does (the job reads the order's from the shop). A WooCommerce Order Import books the orders it
-	submits, which need none.
+	Sales Order on_submit: make its proforma after commit, when it is a bank transfer order. A WooCommerce Order
+	Import books the orders it submits, which need none.
 	"""
 	if frappe.flags.woocommerce_order_import or not (
 		doc.get("woocommerce_server") and doc.get("woocommerce_id")
 	):
 		return
-	if not cint(frappe.db.get_single_value(SETTINGS, "make_proformas")):
-		return
-	bank_transfer = get_bank_transfer_mode_of_payment()
-	if not bank_transfer:
-		return
-	method_map = get_payment_method_map()
-	if gateway := get_stored_gateway(doc):
-		if method_map.get((doc.woocommerce_server, gateway)) != bank_transfer:
-			return
-	elif not any(
-		server == doc.woocommerce_server and mode == bank_transfer
-		for (server, _gateway), mode in method_map.items()
-	):
+	if not cint(frappe.db.get_single_value(SETTINGS, "make_proformas")) or not is_bank_transfer(doc):
 		return
 	frappe.enqueue(
 		"polish_payments.tasks.proformas.make_proforma",
@@ -140,7 +124,7 @@ def remake_proforma(sales_order: str) -> str | None:
 		proforma = create_proforma(doc)
 		doc.add_comment(
 			"Info",
-			frappe._("Proforma {0} replaces {1}, as the order's lines changed").format(
+			_("Proforma {0} replaces {1}, as the order's lines changed").format(
 				frappe.bold(proforma.name), frappe.bold(old.name)
 			),
 		)
@@ -188,26 +172,10 @@ def has_proforma(sales_order: str) -> bool:
 
 def is_bank_transfer(sales_order) -> bool:
 	"""
-	Whether the Sales Order's order was placed with a gateway that maps to the bank transfer Mode of Payment:
-	the gateway conduit keeps on the Sales Order, else as the shop says now
+	Whether the Sales Order's order was placed with a gateway that maps to the bank transfer Mode of Payment
 	"""
-	from polish_payments.tasks.check_payments import load_orders
-
 	bank_transfer = get_bank_transfer_mode_of_payment()
-	if not bank_transfer:
-		return False
-	if gateway := get_stored_gateway(sales_order):
-		return get_payment_method_map().get((sales_order.woocommerce_server, gateway)) == bank_transfer
-	# The shop isn't read from a site that may not call real services: a person makes the proforma there
-	if skip_unless_live(f"The proforma of {sales_order.name}, whose gateway only the shop knows,"):
-		return False
-	wc_order = load_orders(sales_order.woocommerce_server, [sales_order.woocommerce_id], []).get(
-		cstr(sales_order.woocommerce_id)
-	)
-	if not wc_order:
-		return False
-	gateway = cstr(wc_order.get("payment_method")).strip()
-	return get_payment_method_map().get((sales_order.woocommerce_server, gateway)) == bank_transfer
+	return bool(bank_transfer) and get_payment_method_map().get(get_gateway(sales_order)) == bank_transfer
 
 
 def create_proforma(sales_order):
@@ -340,25 +308,15 @@ def get_orders_without_proforma(created_before=None) -> list[str]:
 	"""
 	The Sales Orders of bank transfer orders that `make_proforma` would make a proforma of and that have none,
 	while Polish Payments Settings' `make_proformas` is ticked: submitted, of a shop, made within
-	RETRY_PROFORMAS_FOR_DAYS (so turning `make_proformas` on, or a new conduit filling in the gateways, doesn't
-	email a proforma to every customer of the past weeks), not On Hold, Closed or Completed, whose gateway conduit
-	keeps on them maps to the bank transfer Mode of Payment, without a proforma of any docstatus (one a person
-	cancelled, or left a draft, is theirs), and taking payment: nothing pays them, and no WooCommerce Order Import
-	made them. Those whose gateway only the shop knows are left out, as the shop isn't read for them every day.
+	RETRY_PROFORMAS_FOR_DAYS (so turning `make_proformas` on doesn't email a proforma to every customer of the past
+	weeks), not On Hold, Closed or Completed, without a proforma of any docstatus (one a person cancelled, or left
+	a draft, is theirs), and taking payment: nothing pays them, and no WooCommerce Order Import made them.
 	`created_before`: only Sales Orders made before then.
 	"""
 	bank_transfer = get_bank_transfer_mode_of_payment()
-	if not (
-		bank_transfer
-		and has_stored_gateways()
-		and cint(frappe.db.get_single_value(SETTINGS, "make_proformas"))
-	):
+	if not (bank_transfer and cint(frappe.db.get_single_value(SETTINGS, "make_proformas"))):
 		return []
-	gateways = {
-		(server, gateway)
-		for (server, gateway), mode in get_payment_method_map().items()
-		if mode == bank_transfer
-	}
+	gateways = {gateway for gateway, mode in get_payment_method_map().items() if mode == bank_transfer}
 	if not gateways:
 		return []
 	sales_order = frappe.qb.DocType("Sales Order")
@@ -387,11 +345,7 @@ def get_orders_without_proforma(created_before=None) -> list[str]:
 	)
 	if created_before:
 		query = query.where(sales_order.creation < created_before)
-	rows = [
-		row
-		for row in query.run(as_dict=True)
-		if (row.woocommerce_server, get_stored_gateway(row)) in gateways
-	]
+	rows = [row for row in query.run(as_dict=True) if get_gateway(row) in gateways]
 	if not rows:
 		return []
 	imported = ImportedOrders()

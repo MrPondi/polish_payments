@@ -5,7 +5,7 @@ from erpnext.selling.doctype.sales_order.sales_order import make_sales_invoice
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
-from polish_payments.custom_fields import NOT_REQUIRED, PENDING, PRINTED
+from polish_payments.custom_fields import NOT_REQUIRED, PENDING
 from polish_payments.payment_methods import SETTINGS
 from polish_payments.sales_invoice import needs_receipt
 from polish_payments.tests.fixtures import make_fiscal_year, make_sales_order
@@ -164,7 +164,7 @@ class TestFiscalStatus(IntegrationTestCase):
 
 	def test_a_copy_starts_without_a_receipt(self):
 		invoice = self.make_draft()
-		invoice.db_set({"fiscal_status": PRINTED, "fiscal_receipt_no": "123"})
+		invoice.db_set({"fiscal_status": NOT_REQUIRED, "fiscal_receipt_no": "123"})
 		# As the form's Duplicate and an amendment copy it
 		copy = frappe.copy_doc(frappe.get_doc("Sales Invoice", invoice.name), ignore_no_copy=False)
 		self.assertFalse(copy.fiscal_receipt_no)
