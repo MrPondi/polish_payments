@@ -125,6 +125,8 @@ def ask_gus(nip: str, key: str) -> dict:
 		"pincode": entry.get("KodPocztowy"),
 		"city": entry.get("Miejscowosc"),
 		"territory": voivodeship if voivodeship in VOIVODESHIPS else "",
+		# The day it closed, which is the entry's own only when none of theirs still trades
+		"ended": entry.get("DataZakonczeniaDzialalnosci") or None,
 	}
 
 
