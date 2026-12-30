@@ -28,7 +28,7 @@ from woocommerce_conduit.tasks.sync import without_item_price_writes
 
 from polish_payments.booking import get_amount_owed, is_imported, is_submitted, order_lock
 from polish_payments.sales_invoice import is_consumer, print_receipts_before_invoices
-from polish_payments.transactions import commit, savepoint
+from polish_payments.transactions import savepoint
 
 # A Sales Order ERPNext doesn't invoice (On Hold, Closed), or that is invoiced and delivered (Completed)
 UNINVOICEABLE_STATUSES = ("On Hold", "Closed", "Completed")
@@ -82,8 +82,6 @@ def make_invoice(sales_order: str) -> str | None:
 					)
 				if not reason:
 					invoice = create_invoice(doc)
-			# Before the lock is let go, so a pull waiting for it sees the invoice
-			commit()
 	except Exception as error:
 		frappe.log_error(
 			f"Polish Payments: the invoice of {sales_order} wasn't made",

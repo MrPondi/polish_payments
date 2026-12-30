@@ -284,8 +284,6 @@ def recheck_confirmations() -> None:
 					result = settle_paid_by_hand(row, wc_order, processor)
 				else:
 					result = check_refund(row, wc_order, processor)
-				# Before the lock is let go, as the hourly check does
-				commit()
 		except ProcessorError as error:
 			rollback()
 			outages.failed(processor, error, row.sales_order)

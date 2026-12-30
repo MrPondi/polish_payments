@@ -18,8 +18,8 @@ import frappe
 
 def commit() -> None:
 	"""
-	Keep what was done for an order for good, before its lock (`booking.order_lock`) is let go: a pull of conduit's
-	waiting for the lock then sees it
+	Keep what was done so far for good, which also makes the next read see what others committed meanwhile: what
+	an order's lock (`booking.order_lock`) does once it is held, and before it is let go
 	"""
 	frappe.db.commit()  # nosemgrep: frappe-manual-commit
 
