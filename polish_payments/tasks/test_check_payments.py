@@ -7,6 +7,7 @@ from frappe import _dict
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, getdate, today
 
+from polish_payments import booking
 from polish_payments.booking import ImportedOrders, is_imported
 from polish_payments.install import set_up
 from polish_payments.payment_methods import PRZELEWY24, SETTINGS
@@ -16,7 +17,7 @@ from polish_payments.polish_payments.doctype.payment_confirmation.payment_confir
 from polish_payments.processors import get_enabled_processors
 from polish_payments.przelewy24 import check as przelewy24
 from polish_payments.przelewy24.client import Przelewy24AnswerError, Przelewy24Error, Przelewy24Unavailable
-from polish_payments.tasks import check_payments, invoices, sweep
+from polish_payments.tasks import check_payments, sweep
 from polish_payments.tasks.check_payments import check_payment, check_payments_now
 from polish_payments.tests.fixtures import (
 	ABBR,
@@ -99,9 +100,8 @@ class CheckCase(IntegrationTestCase):
 		)
 		# A test's documents are rolled back after it, not committed, and its errors aren't logged: Error Logs
 		# outlive a rollback
-		self.patch(check_payments, "commit")
+		self.patch(booking, "commit")
 		self.patch(check_payments, "rollback")
-		self.patch(invoices, "commit")
 		self.patch(frappe, "log_error")
 
 	def patch(self, target, attribute, **kwargs):

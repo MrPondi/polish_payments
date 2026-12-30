@@ -4,6 +4,7 @@ from unittest.mock import patch
 import frappe
 from frappe.utils import today
 
+from polish_payments import booking
 from polish_payments.booking import book_advance_payment
 from polish_payments.payment_methods import PRZELEWY24, SETTINGS
 from polish_payments.polish_payments.doctype.payment_confirmation.payment_confirmation import (
@@ -13,6 +14,9 @@ from polish_payments.tasks import check_payments, invoices, proformas, sweep
 from polish_payments.tasks.invoices import check_invoiceable, make_invoice
 from polish_payments.tasks.test_check_payments import CheckCase
 from polish_payments.tests.fixtures import make_import_log, set_integrations_live
+
+# What an order's lock does around what is done for it
+LOCKED = ["lock", "commit", "commit", "unlock"]
 
 
 class SweepCase(CheckCase):
@@ -591,44 +595,60 @@ class TestMarkIssueChecked(SweepCase):
 
 class TestCommitsUnderTheLock(SweepCase):
 	"""
-	What a check or the sweep writes is committed before conduit's lock of the order is let go, so a pull
+	What a check or the sweep writes is committed once conduit's lock of the order is held, so it reads what the
+	one that held it before did (or a payment would be booked twice), and before it is let go, so a pull
 	waiting for the lock sees the payment (and closes, rather than cancels, an order the shop cancelled)
 	"""
 
 	def setUp(self):
 		super().setUp()
-		self.locked = []
-		self.committed_while_locked = []
+		self.steps = []
 
 		@contextmanager
-		def order_lock(sales_order):
-			self.locked.append(sales_order)
+		def filelock(*args, **kwargs):
+			self.steps.append("lock")
 			try:
 				yield
 			finally:
-				self.locked.remove(sales_order)
+				self.steps.append("unlock")
 
-		def commit():
-			self.committed_while_locked.append(bool(self.locked))
-
-		for module in (check_payments, invoices, sweep):
-			self.patch(module, "order_lock", side_effect=order_lock)
-			self.patch(module, "commit", side_effect=commit)
+		self.patch(booking, "filelock", side_effect=filelock)
+		self.patch(booking, "commit", side_effect=lambda: self.steps.append("commit"))
 
 	def test_a_booking_and_its_invoice(self):
 		sales_order = self.add_order()
 		check_payments.check_payments()
 		self.assert_booked(sales_order.name)
+		self.assertEqual(self.steps, LOCKED)
+		self.steps.clear()
 		self.assertTrue(make_invoice(sales_order.name))
-		self.assertEqual(self.committed_while_locked, [True, True])
+		self.assertEqual(self.steps, LOCKED)
+
+	def test_what_failed_is_not_committed(self):
+		sales_order = self.add_order()
+		with self.assertRaises(frappe.ValidationError), booking.order_lock(sales_order.name):
+			raise frappe.ValidationError("failed")
+		self.assertEqual(self.steps, ["lock", "commit", "unlock"])
+
+	def test_an_order_booked_while_the_check_waited_is_not_booked_again(self):
+		sales_order = self.add_order()
+
+		def book_meanwhile():
+			# What the first commit makes visible: another check booked it and let the lock go
+			booking.commit.side_effect = None
+			self.book_by_hand(sales_order.name)
+
+		booking.commit.side_effect = book_meanwhile
+		check_payments.check_payments()
+		self.assertEqual(len(booking.get_order_payments(sales_order.name)), 1)
 
 	def test_the_sweeps_check_of_a_payment(self):
 		sales_order = self.add_order()
 		check_payments.check_payments()
 		self.refund()
-		self.committed_while_locked.clear()
+		self.steps.clear()
 		sweep.recheck_confirmations()
 		self.assertEqual(self.get_confirmation(sales_order.name).issue, "Refunded")
-		self.assertEqual(self.committed_while_locked, [True])
+		self.assertEqual(self.steps, LOCKED)
 
 	refund = TestRefund.refund

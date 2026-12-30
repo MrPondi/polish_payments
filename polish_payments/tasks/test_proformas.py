@@ -7,6 +7,7 @@ from erpnext.selling.doctype.proforma_invoice.proforma_invoice import ProformaIn
 from frappe.tests import IntegrationTestCase
 from frappe.utils import add_days, add_to_date, now_datetime, today
 
+from polish_payments import booking
 from polish_payments.booking import book_advance_payment
 from polish_payments.install import set_up
 from polish_payments.payment_methods import (
@@ -60,7 +61,9 @@ class ProformaCase(IntegrationTestCase):
 		# emailed or enqueued, and no Error Log outlives the rollback
 		self.patch(ProformaInvoice, "generate_and_attach_pdf")
 		self.send = self.patch(proformas, "send_proforma_email")
-		self.enqueue = self.patch(proformas.frappe, "enqueue")
+		self.patch(frappe, "enqueue")
+		self.enqueue = self.patch(proformas, "enqueue_after_commit_unless_queued")
+		self.commit = self.patch(booking, "commit")
 		self.patch(frappe, "log_error")
 		self.email_queue = frappe.db.count("Email Queue")
 		self.addCleanup(lambda: self.assertEqual(frappe.db.count("Email Queue"), self.email_queue))
@@ -92,8 +95,6 @@ class TestEnqueueProforma(ProformaCase):
 		self.enqueue.assert_called_once()
 		kwargs = self.enqueue.call_args.kwargs
 		self.assertEqual(kwargs["sales_order"], sales_order.name)
-		self.assertTrue(kwargs["enqueue_after_commit"])
-		self.assertTrue(kwargs["deduplicate"])
 		self.assertEqual(kwargs["job_id"], f"polish_payments_proforma::{sales_order.name}")
 
 	def test_not_for_an_order_of_no_shop(self):
@@ -403,14 +404,13 @@ class TestMissingProformas(ProformaCase):
 		frappe.get_doc("Proforma Invoice", proformas.make_proforma(cancelled.name)).cancel()
 		self.assertEqual(proformas.get_orders_without_proforma(), [missing.name])
 
-		self.enqueue.reset_mock()
+		enqueue = self.patch(proformas, "enqueue_unless_queued")
 		proformas.enqueue_missing_proformas()
-		self.enqueue.assert_called_once()
-		args, kwargs = self.enqueue.call_args
+		enqueue.assert_called_once()
+		args, kwargs = enqueue.call_args
 		self.assertEqual(args, ("polish_payments.tasks.proformas.make_proforma",))
 		self.assertEqual(kwargs["sales_order"], missing.name)
 		self.assertEqual(kwargs["job_id"], f"polish_payments_proforma::{missing.name}")
-		self.assertTrue(kwargs["deduplicate"])
 		self.assertEqual(kwargs["queue"], "long")
 
 		# The job it queues makes it, once
@@ -558,6 +558,31 @@ class TestRemakeProforma(ProformaCase):
 		self.enqueue.reset_mock()
 		proformas.enqueue_proforma_update(sales_order)
 		self.enqueue.assert_not_called()
+
+	def test_a_buyer_made_a_company_gets_the_proforma_again(self):
+		sales_order = self.add_order()
+		old = proformas.make_proforma(sales_order.name)
+		# Conduit gives the Sales Order the company's details without a save, then runs the event
+		sales_order.run_method("woocommerce_buyer_changed")
+		self.assertEqual(self.enqueue.call_args.args[0], "polish_payments.tasks.proformas.remake_proforma")
+		self.assertTrue(self.enqueue.call_args.kwargs["buyer_changed"])
+		new = proformas.remake_proforma(sales_order.name, buyer_changed=True)
+		self.assertNotEqual(new, old)
+		self.assertEqual(self.get_proformas(sales_order.name), [new])
+
+	def test_a_buyer_made_a_company_without_a_proforma_gets_none(self):
+		self.add_order().run_method("woocommerce_buyer_changed")
+		self.assertNotIn(
+			"polish_payments.tasks.proformas.remake_proforma",
+			[call.args[0] for call in self.enqueue.call_args_list],
+		)
+
+	def test_a_proforma_is_committed_before_the_orders_lock_is_let_go(self):
+		sales_order = self.add_order()
+		self.commit.reset_mock()
+		proformas.make_proforma(sales_order.name)
+		# Once held, to read what the one before did, and before it is let go
+		self.assertEqual(self.commit.call_count, 2)
 
 	def test_a_paid_order_keeps_its_proforma(self):
 		sales_order = self.add_order()

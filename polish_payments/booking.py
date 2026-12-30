@@ -26,6 +26,7 @@ from woocommerce_conduit.woocommerce.doctype.woocommerce_order_import_log.woocom
 )
 
 from polish_payments.payment_methods import get_mode_of_payment_account
+from polish_payments.transactions import commit
 
 # What a reference is compared without: the whitespace people type and paste
 WHITESPACE = (" ", "\t", "\n", "\r", "\u00a0")
@@ -73,11 +74,17 @@ class BookingError(frappe.ValidationError):
 def order_lock(sales_order: str):
 	"""
 	Conduit's lock of the Sales Order's WooCommerce order, which its pulls hold while they cancel, close or amend
-	the Sales Order
+	the Sales Order. Commits once it is held, so the block reads what the one that held it before committed:
+	MariaDB's REPEATABLE READ would otherwise keep showing the database as of the first read, maybe from before
+	the wait, and a payment booked meanwhile would be booked again. Commits again before it is let go, unless the
+	block raised, so the next one sees what the block did. For callers with nothing of their own left to commit:
+	a job, or a button that has only read.
 	"""
 	lock_name = SynchroniseSalesOrder(sales_order_name=sales_order).get_lock_name()
 	with filelock(lock_name, timeout=120):
+		commit()
 		yield
+		commit()
 
 
 def is_submitted(doctype: str, name: str) -> bool:

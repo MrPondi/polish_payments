@@ -65,7 +65,7 @@ from polish_payments.processors import (
 	UnexpectedAnswer,
 	get_enabled_processors,
 )
-from polish_payments.transactions import commit, rollback, savepoint
+from polish_payments.transactions import rollback, savepoint
 
 # A Payment Confirmation's statuses: what the processor said, Booked for a payment the app booked, Paid by Hand
 # for one a person booked while it waited for them (the daily sweep's), and Order Cancelled for one that waited
@@ -298,9 +298,9 @@ def load_orders(server: str, ids: list[str], meta_keys: list[str]) -> dict:
 def check_order(sales_order_name: str, wc_order, processor: Processor):
 	"""
 	Ask the processor about the order of a Sales Order, book what it says was paid, and keep what it said in
-	the Payment Confirmation. All under conduit's lock of the order, as a pull may cancel, close or amend the
-	Sales Order meanwhile, and committed before the lock is let go: a pull waiting for it then sees the payment,
-	and closes, rather than cancels, an order the shop cancelled. None when the Sales Order takes no payment
+	the Payment Confirmation. All under conduit's lock of the order (`order_lock`), as a pull may cancel, close or
+	amend the Sales Order meanwhile, and another check book the payment: a pull waiting for the lock sees the
+	payment, and closes, rather than cancels, an order the shop cancelled. None when the Sales Order takes no payment
 	any more. The confirmation's `flags.answered` says whether the processor answered as its API documents.
 
 	Raises:
@@ -315,7 +315,6 @@ def check_order(sales_order_name: str, wc_order, processor: Processor):
 		if result.status == PAID:
 			result, payment_entry = book(sales_order, processor, result)
 		confirmation = record_confirmation(sales_order, processor, result, payment_entry)
-		commit()
 		confirmation.flags.answered = result.answered
 		return confirmation
 
@@ -325,7 +324,7 @@ def park_order(sales_order_name: str, processor: Processor, error: UnexpectedAns
 	Park an order whose request failed while the processor answered others: its confirmation (the latest of the
 	processor's for the Sales Order, else a new one) is Needs Review, with the processor's message, and flagged
 	Request Failed, so the hourly check doesn't ask about it again until a person marks it dealt with. Under the
-	order's lock, and committed before it is let go. None when the Sales Order takes no payment any more.
+	order's lock. None when the Sales Order takes no payment any more.
 	"""
 	with order_lock(sales_order_name):
 		sales_order = frappe.get_doc("Sales Order", sales_order_name)
@@ -345,7 +344,6 @@ def park_order(sales_order_name: str, processor: Processor, error: UnexpectedAns
 			None,
 			name=latest[0] if latest else None,
 		)
-		commit()
 		return confirmation
 
 

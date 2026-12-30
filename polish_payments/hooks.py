@@ -41,6 +41,8 @@ doc_events = {
 		"on_submit": "polish_payments.tasks.proformas.enqueue_proforma",
 		# Its proforma made again when its lines change (Update Items)
 		"on_update_after_submit": "polish_payments.tasks.proformas.enqueue_proforma_update",
+		# Its proforma made again when its Customer became a company, whose name and NIP conduit gave it
+		"woocommerce_buyer_changed": "polish_payments.tasks.proformas.enqueue_proforma_for_new_buyer",
 		# Its invoice once paid in full, made by a job after commit: ERPNext writes `advance_paid`, and conduit
 		# the status when it lifts a hold (a person released the shop's order from on-hold), with db_set, which
 		# runs on_change

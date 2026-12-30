@@ -59,7 +59,7 @@ CI runs the tests on a fresh site through conduit's shared workflows, and Frappe
 
 - **Every booking goes through `book_advance_payment`**, which looks its transaction id up first among the `reference_no` of the Payment Entries that aren't cancelled (`find_booked_payment`) and books nothing twice. That is what makes every run safe to repeat, and a payment a person booked with the processor's id respected.
 - **What doesn't add up isn't booked**: another amount or currency, an unknown status, an order something else pays already. It becomes a Needs Review Payment Confirmation, for a person. Don't relax a check to make one pass.
-- **Everything about one order runs under conduit's lock of it** (`order_lock`) and is committed before the lock is let go: a pull may cancel, close or amend the Sales Order meanwhile, and must see the payment.
+- **Everything about one order runs under conduit's lock of it** (`order_lock`), which commits once it holds the lock and before it lets go: MariaDB's REPEATABLE READ would otherwise show the order as it was before the wait, and a payment another check booked meanwhile would be booked twice. A pull may cancel, close or amend the Sales Order meanwhile, and must see the payment. So read nothing you act on before the lock.
 - **Roll an attempt back only with `transactions.savepoint`.** `frappe.db.rollback(save_point=)` alone undoes the writes but not what was queued for the commit: ksef_bridge would send an invoice that was rolled back, whose number the next one takes.
 - Jobs get names, not documents, run on `long`, enqueued with `job_id` + `deduplicate`, and check first that their Sales Order is still submitted (`is_submitted`): it may have been cancelled or deleted since.
 - A Payment Entry is dated when the money moved, not today.
@@ -75,7 +75,7 @@ CI runs the tests on a fresh site through conduit's shared workflows, and Frappe
 ### Proformas (`tasks/proformas.py`, `proforma_print.py`)
 
 - ERPNext's own Proforma Invoice, made when a bank transfer order's Sales Order is submitted, once; a person makes another from the Sales Order. Its number, which the customer writes in the transfer's title, is what the statement import will find the order by. The shop's old proforma plugin has numbers of its own: never match on them.
-- Made again when the lines change, cancelled when the unpaid order is; **a paid order's proforma stays**, as the customer paid on its number, and the order's cancel is refused until a person settles the payment.
+- Made again when the lines change, or when the Customer becomes a company in place (conduit's `woocommerce_buyer_changed`), cancelled when the unpaid order is; **a paid order's proforma stays**, as the customer paid on its number, and the order's cancel is refused until a person settles the payment.
 - An amended order gets a new proforma with a new number, which the owner accepts.
 - Emailed only while `email_customers` is ticked, the site has a default outgoing Email Account and emails aren't muted. The sweep makes a missing one only within 7 days, so ticking `make_proformas` doesn't email the customers of past weeks.
 
