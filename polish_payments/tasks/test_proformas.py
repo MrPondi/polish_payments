@@ -360,6 +360,12 @@ class TestUnpaidBankTransfers(ProformaCase):
 		self.assertEqual(card["route"], ["List", "Sales Order"])
 		self.assertEqual(card["route_options"], {"name": ["in", [unpaid.name]]})
 
+	def test_a_card_of_none_opens_an_empty_list(self):
+		self.assertEqual(proformas.filter_names(["SO-1"]), {"name": ["in", ["SO-1"]]})
+		self.add_order(woocommerce_id=7115)
+		self.assertTrue(frappe.db.count("Sales Order"))
+		self.assertEqual(frappe.get_all("Sales Order", filters=proformas.filter_names([])), [])
+
 	def test_who_cannot_read_sales_orders_sees_the_unpaid_proformas(self):
 		self.make_proforma(7111, days_ago=8)
 		_unpaid, overdue = self.make_proforma(7114, days_ago=8)

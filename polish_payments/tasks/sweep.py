@@ -598,13 +598,13 @@ def get_state(state: str) -> dict:
 	"""
 	if state == UNINVOICED:
 		names = get_uninvoiced_orders()
-		doctype, route_options = "Sales Order", {"name": ["in", names or [""]]}
+		doctype, route_options = "Sales Order", proformas.filter_names(names)
 	elif state == "needs_review":
 		names = get_payments_to_review()
-		doctype, route_options = CONFIRMATION, {"name": ["in", names or [""]]}
+		doctype, route_options = CONFIRMATION, proformas.filter_names(names)
 	elif state == UNSETTLED:
 		names = [row.name for row in get_paid_by_hand_rows()]
-		doctype, route_options = CONFIRMATION, {"name": ["in", names or [""]]}
+		doctype, route_options = CONFIRMATION, proformas.filter_names(names)
 	elif state in ("total_rose", "refunded"):
 		route_options = get_open_issue_filters(state)
 		names = frappe.get_all(CONFIRMATION, filters=route_options, order_by="creation asc", pluck="name")

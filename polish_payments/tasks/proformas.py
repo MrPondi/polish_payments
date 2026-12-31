@@ -413,6 +413,14 @@ def get_unpaid_bank_transfers() -> list[str]:
 	return sorted({*unpaid, *without})
 
 
+def filter_names(names: list[str]) -> dict:
+	"""
+	The `route_options` of a list of these records. Of none, "not set", which matches nothing: the desk's list
+	drops a filter for a name of "", and shows what it showed before.
+	"""
+	return {"name": ["in", names] if names else ["is", "not set"]}
+
+
 @frappe.whitelist()
 def get_unpaid_bank_transfers_card(filters: str | dict | list | None = None) -> dict:
 	"""
@@ -427,12 +435,12 @@ def get_unpaid_bank_transfers_card(filters: str | dict | list | None = None) -> 
 			"value": len(names),
 			"fieldtype": "Int",
 			"route": ["List", "Proforma Invoice"],
-			"route_options": {"name": ["in", names or [""]]},
+			"route_options": filter_names(names),
 		}
 	names = get_unpaid_bank_transfers()
 	return {
 		"value": len(names),
 		"fieldtype": "Int",
 		"route": ["List", "Sales Order"],
-		"route_options": {"name": ["in", names or [""]]},
+		"route_options": filter_names(names),
 	}
