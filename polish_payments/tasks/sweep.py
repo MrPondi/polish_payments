@@ -642,12 +642,7 @@ def check_read_permissions() -> None:
 def get_card(state: str) -> dict:
 	check_read_permissions()
 	found = get_state(state)
-	return {
-		"value": found["count"],
-		"fieldtype": "Int",
-		"route": found["route"],
-		"route_options": found["route_options"],
-	}
+	return proformas.make_card(found["count"], found["doctype"], found["route_options"])
 
 
 @frappe.whitelist()
