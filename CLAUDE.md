@@ -14,7 +14,7 @@ The repo root is the app dir; the Python package is the nested `polish_payments/
 
 The bench is a frappe_docker devcontainer: `/home/dev/workspace/frappe_docker` on the host is `/workspace` in the containers, the bench its `development/frappe-bench`. Edit from the host, where git is; bench, Python and Frappe run only in the container `frappe_docker_devcontainer-frappe-1`. `development/start-frappe.sh` starts the containers and `bench start` (log: `frappe-bench/logs/bench-start.log`).
 
-**The bench's site, `development.localhost`, has the shop's real data and API keys, and `integrations_live` on (below).** Read it only: never migrate it, write to it or run tests, jobs or buttons on it, as a job there asks the real Przelewy24 and books for good. Tests run on a throwaway site. Put no customer, account number or tax ID from it in code, docs or commits.
+The bench's site, `development.localhost`, is a test site, not production: it may be migrated and written to, and its jobs and buttons may be run. It has `integrations_live` on (below), with read-only shop keys. Tests run on a throwaway site. Put no customer, account number or tax ID from it in code, docs or commits.
 
 woocommerce_conduit's [CLAUDE.md](../woocommerce_conduit/CLAUDE.md) describes the sync this app builds on: read its parts on the Order Import, the order lock and the flags before changing how a Sales Order is picked, booked or invoiced.
 
@@ -114,3 +114,7 @@ It retries what the app can (invoices, missing proformas, confirmations a person
 - After editing a doctype's JSON, make its types block again with `TypeExporter(frappe.get_doc("DocType", name)).export_types()` (`frappe.types.exporter`) rather than by hand.
 - `IntegrationTestCase` rolls back after a class, not after each test: tests take a savepoint in `setUp`. A doctype's test module sets `IGNORE_TEST_RECORD_DEPENDENCIES`, or Frappe makes the linked doctypes' test records, which clash with ERPNext's. Never import `erpnext.tests.utils`: it commits ERPNext's test records.
 - The tests book on a company, shop and orders of their own (`tests/fixtures.py`), inside the transaction. They need a site whose setup wizard is done.
+
+## Shared notes
+
+Rules shared by every app of this bench (new sites, live tests) are in `/home/dev/workspace/frappe_docker/development/CLAUDE.md`. A worktree doesn't load them by itself: read that file before starting.
