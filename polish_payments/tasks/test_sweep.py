@@ -560,6 +560,15 @@ class TestStuckPayments(SweepCase):
 				self.assertEqual(found["route"], ["List", found["doctype"]])
 				self.assertTrue(found["route_options"])
 
+	def test_a_card_at_0_opens_nothing(self):
+		for state in sweep.STATES:
+			found = {**sweep.get_state(state), "count": 0, "names": []}
+			with self.subTest(state=state), patch.object(sweep, "get_state", return_value=found):
+				self.assertEqual(
+					sweep.get_card(state),
+					{"value": 0, "fieldtype": "Int", "route": None, "route_options": {}},
+				)
+
 	def test_an_unknown_state_is_refused(self):
 		self.assertRaises(frappe.ValidationError, sweep.get_state, "lost")
 

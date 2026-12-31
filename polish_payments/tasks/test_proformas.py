@@ -360,11 +360,16 @@ class TestUnpaidBankTransfers(ProformaCase):
 		self.assertEqual(card["route"], ["List", "Sales Order"])
 		self.assertEqual(card["route_options"], {"name": ["in", [unpaid.name]]})
 
-	def test_a_card_of_none_opens_an_empty_list(self):
+	def test_a_list_of_none_is_empty(self):
 		self.assertEqual(proformas.filter_names(["SO-1"]), {"name": ["in", ["SO-1"]]})
 		self.add_order(woocommerce_id=7115)
 		self.assertTrue(frappe.db.count("Sales Order"))
 		self.assertEqual(frappe.get_all("Sales Order", filters=proformas.filter_names([])), [])
+
+	def test_the_card_at_0_opens_nothing(self):
+		with patch.object(proformas, "get_unpaid_bank_transfers", return_value=[]):
+			card = proformas.get_unpaid_bank_transfers_card()
+		self.assertEqual(card, {"value": 0, "fieldtype": "Int", "route": None, "route_options": {}})
 
 	def test_who_cannot_read_sales_orders_sees_the_unpaid_proformas(self):
 		self.make_proforma(7111, days_ago=8)

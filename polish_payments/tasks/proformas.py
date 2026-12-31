@@ -421,6 +421,19 @@ def filter_names(names: list[str]) -> dict:
 	return {"name": ["in", names] if names else ["is", "not set"]}
 
 
+def make_card(count: int, doctype: str, route_options: dict) -> dict:
+	"""
+	What a Custom Number Card's method returns: its count, and the list a click opens. At 0 it opens nothing: the
+	desk keeps the filters a list was opened with, and would show it empty the next time.
+	"""
+	return {
+		"value": count,
+		"fieldtype": "Int",
+		"route": ["List", doctype] if count else None,
+		"route_options": route_options if count else {},
+	}
+
+
 @frappe.whitelist()
 def get_unpaid_bank_transfers_card(filters: str | dict | list | None = None) -> dict:
 	"""
@@ -431,16 +444,6 @@ def get_unpaid_bank_transfers_card(filters: str | dict | list | None = None) -> 
 	if not frappe.has_permission("Sales Order", "read"):
 		# Who can't open Sales Orders sees the unpaid proformas only, in their own list
 		names = get_unpaid_proformas()
-		return {
-			"value": len(names),
-			"fieldtype": "Int",
-			"route": ["List", "Proforma Invoice"],
-			"route_options": filter_names(names),
-		}
+		return make_card(len(names), "Proforma Invoice", filter_names(names))
 	names = get_unpaid_bank_transfers()
-	return {
-		"value": len(names),
-		"fieldtype": "Int",
-		"route": ["List", "Sales Order"],
-		"route_options": filter_names(names),
-	}
+	return make_card(len(names), "Sales Order", filter_names(names))

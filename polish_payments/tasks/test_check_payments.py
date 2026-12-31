@@ -617,8 +617,13 @@ def is_counted(card: str, confirmation: str) -> bool:
 	"""
 	card = frappe.get_doc("Number Card", card)
 	if card.type == "Custom":
-		route_options = frappe.get_attr(card.method)()["route_options"]
-		filters = [["Payment Confirmation", field, *value] for field, value in route_options.items()]
+		result = frappe.get_attr(card.method)()
+		if not result["value"]:
+			# At 0 it opens no list
+			return False
+		filters = [
+			["Payment Confirmation", field, *value] for field, value in result["route_options"].items()
+		]
 	else:
 		filters = json.loads(card.filters_json)
 	return bool(frappe.get_all("Payment Confirmation", filters=[*filters, ["name", "=", confirmation]]))
